@@ -102,6 +102,10 @@ class QUBOBuilder:
         use_ratio_test: bool = True,
         dynamic_lambda: bool = True,
         lambda_margin: float = 1.25,
+        tau: float = 0.50,
+        candidate_filter: str = "default",
+        pairwise_mode: str = "signed",
+        scale_normalization: bool = True,
     ) -> None:
         self.lambda_penalty = float(lambda_penalty)
         self.alpha = float(np.clip(alpha, 0.0, 1.0))
@@ -117,6 +121,20 @@ class QUBOBuilder:
         self.use_ratio_test = bool(use_ratio_test)
         self.dynamic_lambda = bool(dynamic_lambda)
         self.lambda_margin = float(lambda_margin)
+        self.tau = float(tau)
+        self.candidate_filter = str(candidate_filter).lower()
+        self.pairwise_mode = str(pairwise_mode).lower()
+        self.scale_normalization = bool(scale_normalization)
+
+        if self.candidate_filter == "mnn_only":
+            self.use_mutual_nn = True
+            self.use_ratio_test = False
+        elif self.candidate_filter == "mnn_ratio":
+            self.use_mutual_nn = True
+            self.use_ratio_test = True
+        elif self.candidate_filter in ("all", "none"):
+            self.use_mutual_nn = False
+            self.use_ratio_test = False
 
     # ─────────────────────────────────────────────────────────────────────────
     # Public API
@@ -146,7 +164,7 @@ class QUBOBuilder:
         ref_desc: (N_r, D) float32 — descriptor vectors (optional)
         src_scales, ref_scales: (N,) float32 — keypoint scale sizes
         src_angles, ref_angles: (N,) float32 — keypoint orientations (deg)
-        gsd_ratio: float — src_GSD / ref_GSD
+        gsd_ratio: float — expected keypoint scale ratio s_src / s_ref = 1.0 / scale
         candidate_mask: (N_s, N_r) bool — pre-filter for candidate pairs
 
         Returns
@@ -159,6 +177,8 @@ class QUBOBuilder:
             'n_vars'      : int — M (QUBO size)
             'meta'        : dict with configuration snapshot
         """
+        if gsd_ratio <= 0.0 or not np.isfinite(gsd_ratio):
+            raise ValueError(f"Invalid gsd_ratio: {gsd_ratio}. Must be a finite positive float.")
         src_xy = np.asarray(src_xy, dtype=np.float64)
         ref_xy = np.asarray(ref_xy, dtype=np.float64)
         N_s, N_r = len(src_xy), len(ref_xy)
@@ -187,22 +207,54 @@ class QUBOBuilder:
         # ── 3. Allocate QUBO matrix ──────────────────────────────────────────
         Q = np.zeros((M, M), dtype=np.float64)
 
-        # ── 4. Diagonal: negative unary affinity (minimising → reward matches)
-        for k, (i, j) in enumerate(pairs):
-            Q[k, k] -= U[i, j]
+        # ── 4. Diagonal: unary affinity term ─────────────────────────────────
+        if self.formulation_version == "v3":
+            # Shifted unary: u_k = a_k - tau -> Q_kk = -(a_k - tau) = tau - a_k
+            # Candidates with affinity < tau have positive cost (turning them on increases energy)
+            for k, (i, j) in enumerate(pairs):
+                Q[k, k] = self.tau - U[i, j]
+        else:
+            # v1 & v2: negative affinity
+            for k, (i, j) in enumerate(pairs):
+                Q[k, k] -= U[i, j]
 
         # ── 5. Off-diagonal: pairwise geometric consistency W ─────────────────
         pair_arr = np.array(pairs, dtype=np.int32)
-        self._fill_pairwise(
-            Q, pair_arr, src_xy, ref_xy,
-            src_scales=src_scales, ref_scales=ref_scales,
-            src_angles=src_angles, ref_angles=ref_angles,
-            gsd_ratio=gsd_ratio,
-        )
+        w_eff = self.pair_weight
+        if self.formulation_version == "v3":
+            w_eff = self._fill_pairwise_v3(
+                Q, pair_arr, src_xy, ref_xy,
+                src_scales=src_scales, ref_scales=ref_scales,
+                src_angles=src_angles, ref_angles=ref_angles,
+                gsd_ratio=gsd_ratio,
+            )
+        else:
+            self._fill_pairwise(
+                Q, pair_arr, src_xy, ref_xy,
+                src_scales=src_scales, ref_scales=ref_scales,
+                src_angles=src_angles, ref_angles=ref_angles,
+                gsd_ratio=gsd_ratio,
+            )
 
         # ── 6. One-to-one penalty ─────────────────────────────────────────────
         effective_lambda = self.lambda_penalty
-        if self.formulation_version == "v2" and self.dynamic_lambda:
+        if self.formulation_version == "v3":
+            if self.dynamic_lambda:
+                max_gain = 0.0
+                for k in range(M):
+                    unary_gain = max(0.0, -Q[k, k])  # U[i, j] - tau
+                    pairwise_gain = 0.0
+                    for l in range(M):
+                        if k != l and pair_arr[k, 0] != pair_arr[l, 0] and pair_arr[k, 1] != pair_arr[l, 1]:
+                            pairwise_gain += max(0.0, -2.0 * Q[k, l])
+                    gain_k = unary_gain + pairwise_gain
+                    if gain_k > max_gain:
+                        max_gain = gain_k
+                # Penalty paid is 2 * lambda, so 2 * lambda > max_gain -> lambda > max_gain / 2
+                min_safe_lambda = 0.5 * self.lambda_margin * max_gain
+                effective_lambda = max(self.lambda_penalty, min_safe_lambda)
+            self._fill_one_to_one_v3(Q, pair_arr, effective_lambda)
+        elif self.formulation_version == "v2" and self.dynamic_lambda:
             max_gain = 0.0
             for k in range(M):
                 unary_gain = U[pair_arr[k, 0], pair_arr[k, 1]]
@@ -214,8 +266,9 @@ class QUBOBuilder:
                 if gain_k > max_gain:
                     max_gain = gain_k
             effective_lambda = max(self.lambda_penalty, self.lambda_margin * max_gain)
-
-        self._fill_one_to_one(Q, pair_arr, N_s, N_r, effective_lambda)
+            self._fill_one_to_one(Q, pair_arr, N_s, N_r, effective_lambda)
+        else:
+            self._fill_one_to_one(Q, pair_arr, N_s, N_r, effective_lambda)
 
         return {
             "Q": Q,
@@ -233,6 +286,13 @@ class QUBOBuilder:
                 "unary_threshold": self.unary_threshold,
                 "max_pairs": self.max_pairs,
                 "gsd_ratio": gsd_ratio,
+                "tau": self.tau if self.formulation_version == "v3" else None,
+                "scale_factors": {
+                    "w_unary": 1.0,
+                    "tau": self.tau,
+                    "w_pairwise_effective": float(w_eff),
+                    "lambda_penalty": float(effective_lambda),
+                } if self.formulation_version == "v3" else None,
             },
         }
 
@@ -312,7 +372,7 @@ class QUBOBuilder:
         """Return list of (i, j) pairs above threshold, capped at max_pairs."""
         N_s, N_r = U.shape
         if (
-            self.formulation_version == "v2"
+            self.formulation_version in ("v2", "v3")
             and src_desc is not None
             and ref_desc is not None
             and (self.use_ratio_test or self.use_mutual_nn)
@@ -523,6 +583,95 @@ class QUBOBuilder:
                 Q[k, l] -= w * geo_score
                 Q[l, k] -= w * geo_score
 
+    def _fill_pairwise_v3(
+        self,
+        Q: np.ndarray,
+        pairs: np.ndarray,
+        src_xy: np.ndarray,
+        ref_xy: np.ndarray,
+        src_scales: Optional[np.ndarray] = None,
+        ref_scales: Optional[np.ndarray] = None,
+        src_angles: Optional[np.ndarray] = None,
+        ref_angles: Optional[np.ndarray] = None,
+        gsd_ratio: float = 1.0,
+    ) -> float:
+        """
+        Formulation v3: Signed pairwise consistency term in [-1, +1] with scale normalization.
+        Consistent pairs get reward -w_eff * C_kl (C_kl > 0),
+        inconsistent pairs get penalty +w_eff * |C_kl| (C_kl < 0).
+        """
+        M = len(pairs)
+        w = self.pair_weight
+        if self.scale_normalization and M > 0:
+            w_eff = float(w / max(1.0, np.sqrt(M)))
+        else:
+            w_eff = float(w)
+        eps = self.dist_ratio_eps
+
+        for k in range(M):
+            i, j = pairs[k]
+            for l in range(k + 1, M):
+                p, q = pairs[l]
+                if i == p or j == q:
+                    continue
+
+                d_src = np.linalg.norm(src_xy[i] - src_xy[p]) + 1e-9
+                d_ref = np.linalg.norm(ref_xy[j] - ref_xy[q]) + 1e-9
+
+                # Invariant scale ratio:
+                if (
+                    src_scales is not None
+                    and ref_scales is not None
+                    and i < len(src_scales)
+                    and p < len(src_scales)
+                    and j < len(ref_scales)
+                    and q < len(ref_scales)
+                ):
+                    s_est = 0.5 * (
+                        float(ref_scales[j]) / (float(src_scales[i]) + 1e-9)
+                        + float(ref_scales[q]) / (float(src_scales[p]) + 1e-9)
+                    )
+                elif gsd_ratio > 0:
+                    s_est = 1.0 / gsd_ratio
+                else:
+                    s_est = 1.0
+
+                ratio_err = abs(d_ref / (d_src * s_est + 1e-9) - 1.0)
+
+                # Invariant relative orientation:
+                v_src = src_xy[p] - src_xy[i]
+                v_ref = ref_xy[q] - ref_xy[j]
+                psi_src = np.arctan2(v_src[1], v_src[0])
+                psi_ref = np.arctan2(v_ref[1], v_ref[0])
+
+                if (
+                    src_angles is not None
+                    and ref_angles is not None
+                    and i < len(src_angles)
+                    and p < len(src_angles)
+                    and j < len(ref_angles)
+                    and q < len(ref_angles)
+                ):
+                    th_s = np.radians(float(src_angles[i]))
+                    th_r = np.radians(float(ref_angles[j]))
+                    rel_s = (psi_src - th_s) % (2 * np.pi)
+                    rel_r = (psi_ref - th_r) % (2 * np.pi)
+                    angle_err = abs(rel_r - rel_s) % (2 * np.pi)
+                    angle_err = min(angle_err, 2 * np.pi - angle_err) / np.pi
+                else:
+                    angle_err = abs(psi_src - psi_ref) % (2 * np.pi)
+                    angle_err = min(angle_err, 2 * np.pi - angle_err) / np.pi
+
+                geo_score = np.exp(-(ratio_err / eps) ** 2) * np.exp(-(angle_err * 3.0) ** 2)
+                # Signed compatibility: C_kl in [-1, +1]
+                signed_comp = 2.0 * geo_score - 1.0
+                # Off-diagonal matrix update (symmetric)
+                # Net quadratic energy contribution 2 * Q[k, l] * x_k * x_l = -w_eff * signed_comp * x_k * x_l
+                half_term = 0.5 * w_eff * signed_comp
+                Q[k, l] -= half_term
+                Q[l, k] -= half_term
+        return w_eff
+
     # ─────────────────────────────────────────────────────────────────────────
     # One-to-one matching penalty
     # ─────────────────────────────────────────────────────────────────────────
@@ -571,6 +720,39 @@ class QUBOBuilder:
                     k, l = var_list[a], var_list[b]
                     Q[k, l] += 2.0 * lam
                     Q[l, k] += 2.0 * lam
+
+    def _fill_one_to_one_v3(
+        self,
+        Q: np.ndarray,
+        pairs: np.ndarray,
+        lam: float,
+    ) -> None:
+        """
+        At-most-one penalty for v3: +2λ x_k x_l for conflicting pairs, ZERO linear diagonal term.
+        """
+        row_to_vars: dict = {}
+        col_to_vars: dict = {}
+        for k, (i, j) in enumerate(pairs):
+            row_to_vars.setdefault(i, []).append(k)
+            col_to_vars.setdefault(j, []).append(k)
+
+        # ZERO diagonal term (no Q[k, k] -= 2*lam)
+
+        # Off-diagonal: same source keypoint i (row conflict)
+        for i, var_list in row_to_vars.items():
+            for a in range(len(var_list)):
+                for b in range(a + 1, len(var_list)):
+                    k, l = var_list[a], var_list[b]
+                    Q[k, l] += lam
+                    Q[l, k] += lam
+
+        # Off-diagonal: same reference keypoint j (column conflict)
+        for j, var_list in col_to_vars.items():
+            for a in range(len(var_list)):
+                for b in range(a + 1, len(var_list)):
+                    k, l = var_list[a], var_list[b]
+                    Q[k, l] += lam
+                    Q[l, k] += lam
 
     # ─────────────────────────────────────────────────────────────────────────
     # Helpers

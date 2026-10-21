@@ -335,6 +335,7 @@ def sift_ransac_baseline(
     ref: np.ndarray,
     ratio_thresh: float = 0.75,
     ransac_thresh: float = 3.0,
+    n_features: int = 0,
 ) -> Dict[str, Any]:
     """
     Standard classical baseline: SIFT feature detection & description,
@@ -355,7 +356,7 @@ def sift_ransac_baseline(
     src_gray = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY) if src.ndim == 3 else src
     ref_gray = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY) if ref.ndim == 3 else ref
 
-    sift = cv2.SIFT_create()
+    sift = cv2.SIFT_create(nfeatures=n_features) if n_features > 0 else cv2.SIFT_create()
     kp1, des1 = sift.detectAndCompute(src_gray, None)
     kp2, des2 = sift.detectAndCompute(ref_gray, None)
 

@@ -82,7 +82,11 @@ _DEFAULTS: Dict[str, Any] = {
     "ratio_thresh": 0.80,      # Lowe ratio test (relaxed — QUBO handles global selection)
 
     # QUBO builder parameters
-    "formulation_version": "v2", # 'v1' (original) or 'v2' (similarity-invariant, dynamic lambda)
+    "formulation_version": "v2", # 'v1', 'v2', or 'v3'
+    "tau": 0.50,               # Shifted unary threshold for v3 (u_k = a_k - tau)
+    "candidate_filter": "default", # 'default'/'mnn_ratio', 'mnn_only', or 'all'
+    "pairwise_mode": "signed", # 'signed' for v3 [-1, 1], 'one_sided' for v1/v2
+    "scale_normalization": True, # Scale balance for v3 unary/pairwise/penalty
     "lambda_penalty": 5.0,     # One-to-one constraint strength
     "alpha": 0.6,              # Descriptor vs. geometry weight
     "pair_weight": 1.0,        # Pairwise geometric consistency weight
@@ -150,6 +154,10 @@ class QUBOMatcher(BaseMatcher):
             use_ratio_test=bool(cfg.get("use_ratio_test", True)),
             dynamic_lambda=bool(cfg.get("dynamic_lambda", True)),
             lambda_margin=float(cfg.get("lambda_margin", 1.25)),
+            tau=float(cfg.get("tau", 0.50)),
+            candidate_filter=str(cfg.get("candidate_filter", "default")),
+            pairwise_mode=str(cfg.get("pairwise_mode", "signed")),
+            scale_normalization=bool(cfg.get("scale_normalization", True)),
         )
 
         # Solvers
@@ -207,10 +215,25 @@ class QUBOMatcher(BaseMatcher):
         """
         Full Hybrid Classical–Quantum correspondence pipeline.
 
+        Parameters
+        ----------
+        src, ref : np.ndarray
+            Input images (grayscale or BGR uint8).
+        gsd_ratio : float
+            Expected keypoint scale ratio s_src / s_ref.
+            When ref is warped by geometric scale factor S (e.g. ref features are S times
+            larger in pixels than src features), s_ref = S * s_src, so callers must pass
+            gsd_ratio = s_src / s_ref = 1.0 / S.
+            In satellite terminology, GSD_ref = GSD_src / S, so gsd_ratio = GSD_ref / GSD_src.
+            Must be a finite positive float.
+
         Level 1: SIFT detection → ANMS → description
         Level 2: QUBO build → quantum/classical solve
         Level 3: binary solution → MatchResult
         """
+        if gsd_ratio <= 0.0 or not np.isfinite(gsd_ratio):
+            raise ValueError(f"Invalid gsd_ratio: {gsd_ratio}. Must be a finite positive float.")
+
         t0 = time.time()
         try:
             return self._match_impl(src, ref, gsd_ratio, mask_src, mask_ref)
@@ -448,8 +471,8 @@ class QUBOMatcher(BaseMatcher):
             if aff < self.conf_thresh:
                 continue
 
-            # In v2: greedy one-to-one conflict resolution (keep higher-confidence match)
-            if self.formulation_version == "v2":
+            # In v2 & v3: greedy one-to-one conflict resolution (keep higher-confidence match)
+            if self.formulation_version in ("v2", "v3"):
                 if i in seen_src or j in seen_ref:
                     continue
                 seen_src.add(i)

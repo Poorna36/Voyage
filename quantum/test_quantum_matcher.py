@@ -189,6 +189,124 @@ class TestQUBOBuilder(unittest.TestCase):
             err_msg=f"Pairwise energy changed from {base_w} to {trans_w} under rotation/scale"
         )
 
+    def test_T_QM20_v3_lone_candidate_below_tau_is_off(self):
+        """T-QM20: In v3, a lone candidate with affinity below tau has positive energy and stays OFF."""
+        from quantum.classical_baseline import ClassicalSimulatedAnnealer
+        builder = QUBOBuilder(formulation_version="v3", tau=0.50, unary_threshold=0.10)
+        src_xy = np.array([[10.0, 10.0]], dtype=np.float32)
+        ref_xy = np.array([[10.0, 10.0]], dtype=np.float32)
+        src_desc = np.ones((1, 128), dtype=np.float32)
+        ref_desc = np.ones((1, 128), dtype=np.float32)
+        data = builder.build(src_xy, ref_xy, src_desc=src_desc, ref_desc=ref_desc)
+        data["Q"][0, 0] = builder.tau - 0.30  # +0.20
+        solver = ClassicalSimulatedAnnealer(n_sweeps=100, n_reads=5, seed=42)
+        res = solver.solve(data["Q"])
+        self.assertEqual(res["solution"][0], 0, f"Expected lone candidate below tau to be OFF (0), got {res['solution'][0]}")
+
+    def test_T_QM21_v3_conflicting_candidates_at_most_one_on(self):
+        """T-QM21: In v3, conflicting candidates sharing a keypoint cannot both be ON."""
+        from quantum.classical_baseline import ClassicalSimulatedAnnealer
+        builder = QUBOBuilder(formulation_version="v3", tau=0.50, lambda_penalty=10.0)
+        M = 2
+        Q = np.zeros((M, M), dtype=np.float64)
+        pairs = np.array([[0, 0], [0, 1]], dtype=np.int32)
+        Q[0, 0] = 0.50 - 0.90
+        Q[1, 1] = 0.50 - 0.85
+        builder._fill_one_to_one_v3(Q, pairs, lam=10.0)
+
+        solver = ClassicalSimulatedAnnealer(n_sweeps=200, n_reads=10, seed=42)
+        res = solver.solve(Q)
+        sol = res["solution"]
+        self.assertLessEqual(sol.sum(), 1, f"Expected at most one candidate ON, got {sol}")
+        self.assertEqual(sol[0], 1, "Expected higher-affinity match to be selected")
+        self.assertEqual(sol[1], 0, "Expected lower-affinity conflicting match to be OFF")
+
+    def test_T_QM22_v3_decoy_with_high_unary_inconsistent_geometry_is_off(self):
+        """T-QM22: In v3, signed pairwise terms turn OFF decoys with high affinity but inconsistent geometry."""
+        from quantum.classical_baseline import ClassicalSimulatedAnnealer
+        builder = QUBOBuilder(
+            formulation_version="v3", tau=0.50, pair_weight=2.0,
+            scale_normalization=False, lambda_penalty=20.0
+        )
+        pairs = np.array([[0, 0], [1, 1], [2, 2], [3, 3]], dtype=np.int32)
+        src_xy = np.array([
+            [10.0, 10.0],
+            [50.0, 10.0],
+            [30.0, 44.64],
+            [100.0, 100.0],
+        ], dtype=np.float32)
+        ref_xy = np.array([
+            [10.0, 10.0],
+            [50.0, 10.0],
+            [30.0, 44.64],
+            [20.0, 80.0],
+        ], dtype=np.float32)
+
+        M = 4
+        Q = np.zeros((M, M), dtype=np.float64)
+        Q[0, 0] = 0.50 - 0.85
+        Q[1, 1] = 0.50 - 0.85
+        Q[2, 2] = 0.50 - 0.85
+        Q[3, 3] = 0.50 - 0.95
+
+        builder._fill_pairwise_v3(Q, pairs, src_xy, ref_xy)
+        builder._fill_one_to_one_v3(Q, pairs, lam=20.0)
+
+        solver = ClassicalSimulatedAnnealer(n_sweeps=300, n_reads=10, seed=42)
+        res = solver.solve(Q)
+        sol = res["solution"]
+        self.assertEqual(sol[3], 0, f"Expected decoy match 3 to be OFF, but solution was {sol}")
+        self.assertEqual(sol[0], 1, "Expected match 0 to be ON")
+        self.assertEqual(sol[1], 1, "Expected match 1 to be ON")
+        self.assertEqual(sol[2], 1, "Expected match 2 to be ON")
+
+    def test_T_QM23_v3_pairwise_similarity_invariance(self):
+        """T-QM23: In v3, signed pairwise energy of true matches is invariant under rotation and scaling."""
+        builder_v3 = QUBOBuilder(formulation_version="v3", alpha=0.0)
+        p1 = np.array([25.0, 30.0], dtype=np.float32)
+        p2 = np.array([75.0, 80.0], dtype=np.float32)
+        src_xy = np.vstack([p1, p2])
+        src_scales = np.array([2.0, 3.0], dtype=np.float32)
+        src_angles = np.array([15.0, 45.0], dtype=np.float32)
+
+        data_base = builder_v3.build(
+            src_xy, src_xy,
+            src_scales=src_scales, ref_scales=src_scales,
+            src_angles=src_angles, ref_angles=src_angles,
+            gsd_ratio=1.0,
+        )
+        pairs_base = data_base["pairs"]
+        k0 = next(k for k, (i, j) in enumerate(pairs_base) if i == 0 and j == 0)
+        k1 = next(k for k, (i, j) in enumerate(pairs_base) if i == 1 and j == 1)
+        base_w = data_base["Q"][k0, k1]
+
+        rot_deg = 45.0
+        rot_rad = np.radians(rot_deg)
+        scale = 1.5
+        trans = np.array([10.0, -20.0], dtype=np.float32)
+        R = np.array([[np.cos(rot_rad), -np.sin(rot_rad)],
+                      [np.sin(rot_rad),  np.cos(rot_rad)]], dtype=np.float32)
+
+        ref_xy = (scale * (src_xy @ R.T) + trans).astype(np.float32)
+        ref_scales = (src_scales * scale).astype(np.float32)
+        ref_angles = ((src_angles + rot_deg) % 360.0).astype(np.float32)
+
+        data_trans = builder_v3.build(
+            src_xy, ref_xy,
+            src_scales=src_scales, ref_scales=ref_scales,
+            src_angles=src_angles, ref_angles=ref_angles,
+            gsd_ratio=1.0 / scale,
+        )
+        pairs_trans = data_trans["pairs"]
+        k0_t = next(k for k, (i, j) in enumerate(pairs_trans) if i == 0 and j == 0)
+        k1_t = next(k for k, (i, j) in enumerate(pairs_trans) if i == 1 and j == 1)
+        trans_w = data_trans["Q"][k0_t, k1_t]
+
+        np.testing.assert_allclose(
+            trans_w, base_w, atol=1e-4,
+            err_msg=f"v3 Pairwise energy changed from {base_w} to {trans_w} under rotation/scale"
+        )
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # T-QM04 – T-QM05: SimulatedQuantumAnnealer tests
@@ -462,11 +580,50 @@ class TestQUBOMatcher(unittest.TestCase):
             "sqa_sweeps": 200,
             "sqa_reads": 3,
         })
-        res = matcher.match(pair["src"], pair["ref"], gsd_ratio=1.15)
+        res = matcher.match(pair["src"], pair["ref"], gsd_ratio=1.0 / 1.15)
         sol = res.matcher_params.get("qubo_solution")
         pairs = res.matcher_params.get("qubo_pairs")
         cv = _constraint_violation(sol, pairs)
         self.assertEqual(cv, 0.0, f"Expected 0.0 constraint violation in v2, got {cv}")
+
+    def test_T_QM18_scale_convention_support(self):
+        """T-QM18: Verify keypoint matching works at scale 0.5, 1.0, 1.15, 2.0 with gsd_ratio=1/scale."""
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest("OpenCV not available")
+        from quantum.benchmark import make_benchmark_pair
+        from quantum.matcher_qubo import QUBOMatcher
+
+        for scale_val, cond in [(0.5, "scale_0.5"), (1.0, "rotation_45"), (1.15, "easy"), (2.0, "scale_2.0")]:
+            pair = make_benchmark_pair(cond, seed=42)
+            matcher = QUBOMatcher(config={
+                "formulation_version": "v2",
+                "solver": "classical",
+                "num_keypoints": 40,
+                "max_pairs": 50,
+            })
+            expected_gsd = 1.0 / scale_val
+            res = matcher.match(pair["src"], pair["ref"], gsd_ratio=expected_gsd)
+            self.assertGreater(
+                len(res.src_xy), 0,
+                f"Failed to find matches for condition {cond} at scale {scale_val} (gsd_ratio={expected_gsd})"
+            )
+
+    def test_T_QM19_rejection_of_invalid_scale_ratios(self):
+        """T-QM19: Invalid scale ratios (<= 0, NaN, Inf) are strictly rejected with ValueError."""
+        from quantum.matcher_qubo import QUBOMatcher
+        builder = QUBOBuilder(formulation_version="v2")
+        p = np.array([[10.0, 10.0], [20.0, 20.0]], dtype=np.float32)
+
+        for invalid_ratio in [0.0, -1.0, float("nan"), float("inf")]:
+            with self.assertRaises(ValueError, msg=f"Failed to raise ValueError for gsd_ratio={invalid_ratio}"):
+                builder.build(p, p, gsd_ratio=invalid_ratio)
+
+            matcher = QUBOMatcher()
+            dummy_img = np.zeros((64, 64), dtype=np.uint8)
+            with self.assertRaises(ValueError, msg=f"Failed to raise ValueError in matcher for gsd_ratio={invalid_ratio}"):
+                matcher.match(dummy_img, dummy_img, gsd_ratio=invalid_ratio)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

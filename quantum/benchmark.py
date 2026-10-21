@@ -180,7 +180,7 @@ def make_benchmark_pair(
     """
     rng = np.random.default_rng(seed)
 
-    if condition == "real_crops":
+    if condition in ("real_texture_synthetic_warp", "real_crops"):
         crop_path = Path(__file__).resolve().parent.parent / "data" / "sample_images" / "img1_highlands.jpg"
         import cv2
         full_img = cv2.imread(str(crop_path), cv2.IMREAD_GRAYSCALE)
@@ -253,7 +253,7 @@ def make_benchmark_pair(
         scale = 1.1
         tx = size * 0.25
         ty = -size * 0.15
-    elif condition == "real_crops":
+    elif condition in ("real_texture_synthetic_warp", "real_crops"):
         rot_deg = 15.0
         scale = 1.10
         tx = 10.0
@@ -472,7 +472,7 @@ ALL_CONDITIONS = [
     "scale_2.0",
     "repeated_structure",
     "combined",
-    "real_crops",
+    "real_texture_synthetic_warp",
 ]
 
 ALL_METHODS = [
@@ -561,7 +561,8 @@ class QuantumBenchmark:
             }
             matcher = QUBOMatcher(config=cfg)
             t0 = time.time()
-            res = matcher.match(pair["src"], pair["ref"], gsd_ratio=scale)
+            gsd_ratio = 1.0 / scale if scale > 0 else 1.0
+            res = matcher.match(pair["src"], pair["ref"], gsd_ratio=gsd_ratio)
             t_total = time.time() - t0
 
             src_xy = res.src_xy
@@ -628,6 +629,7 @@ class QuantumBenchmark:
             pair = make_benchmark_pair(condition=condition, seed=seed)
             src, ref, H_true = pair["src"], pair["ref"], pair["H_true"]
             scale = pair["scale"]
+            expected_scale_ratio = 1.0 / scale if scale > 0 else 1.0
             n_possible = pair["n_possible"]
 
             # Cache keypoints & descriptors if needed for speed
@@ -637,12 +639,12 @@ class QuantumBenchmark:
                 cv_rate = 0.0
 
                 if m == "sift_ratio_ransac":
-                    sr = sift_ransac_baseline(src, ref, ratio_thresh=0.75)
+                    sr = sift_ransac_baseline(src, ref, ratio_thresh=0.75, n_features=n_kp)
                     src_xy, ref_xy = sr["src_xy"], sr["ref_xy"]
                     runtime = time.time() - t0
 
                 elif m == "sift_noratio_ransac":
-                    sr = sift_ransac_baseline(src, ref, ratio_thresh=1.0)
+                    sr = sift_ransac_baseline(src, ref, ratio_thresh=1.0, n_features=n_kp)
                     src_xy, ref_xy = sr["src_xy"], sr["ref_xy"]
                     runtime = time.time() - t0
 
@@ -654,7 +656,7 @@ class QuantumBenchmark:
                         "num_keypoints": n_kp,
                         "max_pairs": 60,
                     })
-                    res = matcher.match(src, ref, gsd_ratio=scale)
+                    res = matcher.match(src, ref, gsd_ratio=expected_scale_ratio)
                     src_xy, ref_xy = res.src_xy, res.ref_xy
                     runtime = time.time() - t0
                     cv_rate = _constraint_violation(
@@ -672,7 +674,7 @@ class QuantumBenchmark:
                         "sqa_sweeps": 250,
                         "sqa_reads": 2,
                     })
-                    res = matcher.match(src, ref, gsd_ratio=scale)
+                    res = matcher.match(src, ref, gsd_ratio=expected_scale_ratio)
                     src_xy, ref_xy = res.src_xy, res.ref_xy
                     runtime = time.time() - t0
                     cv_rate = _constraint_violation(
@@ -691,7 +693,7 @@ class QuantumBenchmark:
                         "sqa_reads": 2,
                         "sqa_trotter": 8,
                     })
-                    res = matcher.match(src, ref, gsd_ratio=scale)
+                    res = matcher.match(src, ref, gsd_ratio=expected_scale_ratio)
                     src_xy, ref_xy = res.src_xy, res.ref_xy
                     runtime = time.time() - t0
                     cv_rate = _constraint_violation(
@@ -710,7 +712,7 @@ class QuantumBenchmark:
                         "sqa_reads": 2,
                         "sqa_trotter": 8,
                     })
-                    res = matcher.match(src, ref, gsd_ratio=scale)
+                    res = matcher.match(src, ref, gsd_ratio=expected_scale_ratio)
                     cv_rate = _constraint_violation(
                         res.matcher_params.get("qubo_solution"),
                         res.matcher_params.get("qubo_pairs"),
