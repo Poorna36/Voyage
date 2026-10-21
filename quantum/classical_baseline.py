@@ -41,8 +41,9 @@ class HungarianSolver:
         Minimum unary affinity for a match to be accepted post-assignment.
     """
 
-    def __init__(self, confidence_threshold: float = 0.20) -> None:
+    def __init__(self, confidence_threshold: float = 0.20, restrict_below_threshold: bool = False) -> None:
         self.conf_thresh = float(confidence_threshold)
+        self.restrict_below_threshold = bool(restrict_below_threshold)
 
     def solve(
         self,
@@ -83,6 +84,8 @@ class HungarianSolver:
 
         # Cost matrix = negative unary (minimising cost = maximising affinity)
         cost = -unary.copy()
+        if self.restrict_below_threshold:
+            cost[unary < self.conf_thresh] = 1e6
 
         # Run Hungarian algorithm
         row_ind, col_ind = self._hungarian(cost)
@@ -323,6 +326,131 @@ class ClassicalSimulatedAnnealer:
             "runtime_s": runtime,
             "n_vars": M,
             "solver": "simulated_annealing_classical",
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Graph Matching Baseline: Leordeanu-Hebert Spectral Technique
+# ─────────────────────────────────────────────────────────────────────────────
+
+class SpectralMatchingSolver:
+    """
+    Leordeanu & Hebert (2005) Spectral Graph Matching baseline.
+    Finds correspondences by computing the principal eigenvector of the
+    candidate affinity matrix and discretizing with greedy one-to-one mapping.
+    """
+
+    def __init__(self, n_iter: int = 50, tol: float = 1e-5, conf_thresh: float = 0.20) -> None:
+        self.n_iter = int(n_iter)
+        self.tol = float(tol)
+        self.conf_thresh = float(conf_thresh)
+
+    def solve(
+        self,
+        unary: np.ndarray,
+        pairs: np.ndarray,
+        src_xy: np.ndarray,
+        ref_xy: np.ndarray,
+        src_scales: Optional[np.ndarray] = None,
+        ref_scales: Optional[np.ndarray] = None,
+        src_angles: Optional[np.ndarray] = None,
+        ref_angles: Optional[np.ndarray] = None,
+        gsd_ratio: float = 1.0,
+    ) -> Dict[str, Any]:
+        t0 = time.time()
+        M = len(pairs)
+        if M == 0:
+            return {
+                "solution": np.zeros(0, dtype=np.int32),
+                "src_xy": np.empty((0, 2), dtype=np.float32),
+                "ref_xy": np.empty((0, 2), dtype=np.float32),
+                "confidence": np.empty(0, dtype=np.float32),
+                "energy": 0.0,
+                "runtime_s": time.time() - t0,
+                "solver": "spectral_matching",
+            }
+
+        # Build affinity matrix A (M x M)
+        A = np.zeros((M, M), dtype=np.float64)
+        for k in range(M):
+            i, j = pairs[k]
+            A[k, k] = max(0.0, float(unary[i, j]))
+
+        eps = 0.25
+        for k in range(M):
+            i, j = pairs[k]
+            for l in range(k + 1, M):
+                p, q = pairs[l]
+                if i == p or j == q:
+                    continue  # Conflicting candidate pairs have zero compatibility
+
+                d_src = np.linalg.norm(src_xy[i] - src_xy[p]) + 1e-9
+                d_ref = np.linalg.norm(ref_xy[j] - ref_xy[q]) + 1e-9
+
+                if (
+                    src_scales is not None and ref_scales is not None
+                    and i < len(src_scales) and p < len(src_scales)
+                    and j < len(ref_scales) and q < len(ref_scales)
+                ):
+                    s_est = 0.5 * (
+                        float(ref_scales[j]) / (float(src_scales[i]) + 1e-9)
+                        + float(ref_scales[q]) / (float(src_scales[p]) + 1e-9)
+                    )
+                elif gsd_ratio > 0:
+                    s_est = 1.0 / gsd_ratio
+                else:
+                    s_est = 1.0
+
+                ratio_err = abs(d_ref / (d_src * s_est + 1e-9) - 1.0)
+                geo_score = np.exp(-(ratio_err / eps) ** 2)
+                A[k, l] = geo_score
+                A[l, k] = geo_score
+
+        # Power iteration to compute principal eigenvector
+        v = np.ones(M, dtype=np.float64) / np.sqrt(M)
+        for _ in range(self.n_iter):
+            v_next = A @ v
+            norm = np.linalg.norm(v_next)
+            if norm < 1e-12:
+                break
+            v_next = v_next / norm
+            if np.linalg.norm(v_next - v) < self.tol:
+                v = v_next
+                break
+            v = v_next
+
+        # Greedy discretization respecting one-to-one constraints
+        solution = np.zeros(M, dtype=np.int32)
+        remaining = set(range(M))
+        matched_src, matched_ref, matched_conf = [], [], []
+
+        while remaining:
+            best_k = max(remaining, key=lambda k: v[k])
+            if v[best_k] <= 0:
+                break
+            remaining.remove(best_k)
+            i_best, j_best = pairs[best_k]
+            aff = float(unary[i_best, j_best])
+            if aff >= self.conf_thresh:
+                solution[best_k] = 1
+                matched_src.append(src_xy[i_best])
+                matched_ref.append(ref_xy[j_best])
+                matched_conf.append(aff)
+
+            # Prune conflicting candidates
+            to_remove = [k for k in remaining if pairs[k][0] == i_best or pairs[k][1] == j_best]
+            for k in to_remove:
+                remaining.remove(k)
+
+        runtime = time.time() - t0
+        return {
+            "solution": solution,
+            "src_xy": np.array(matched_src, dtype=np.float32) if matched_src else np.empty((0, 2), dtype=np.float32),
+            "ref_xy": np.array(matched_ref, dtype=np.float32) if matched_ref else np.empty((0, 2), dtype=np.float32),
+            "confidence": np.array(matched_conf, dtype=np.float32),
+            "energy": -float(sum(matched_conf)),
+            "runtime_s": runtime,
+            "solver": "spectral_matching",
         }
 
 

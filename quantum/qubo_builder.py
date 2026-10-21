@@ -106,6 +106,8 @@ class QUBOBuilder:
         candidate_filter: str = "default",
         pairwise_mode: str = "signed",
         scale_normalization: bool = True,
+        use_dist_ratio: bool = True,
+        use_angle: bool = True,
     ) -> None:
         self.lambda_penalty = float(lambda_penalty)
         self.alpha = float(np.clip(alpha, 0.0, 1.0))
@@ -125,6 +127,8 @@ class QUBOBuilder:
         self.candidate_filter = str(candidate_filter).lower()
         self.pairwise_mode = str(pairwise_mode).lower()
         self.scale_normalization = bool(scale_normalization)
+        self.use_dist_ratio = bool(use_dist_ratio)
+        self.use_angle = bool(use_angle)
 
         if self.candidate_filter == "mnn_only":
             self.use_mutual_nn = True
@@ -608,6 +612,9 @@ class QUBOBuilder:
             w_eff = float(w)
         eps = self.dist_ratio_eps
 
+        if not self.use_dist_ratio and not self.use_angle:
+            return w_eff
+
         for k in range(M):
             i, j = pairs[k]
             for l in range(k + 1, M):
@@ -662,7 +669,9 @@ class QUBOBuilder:
                     angle_err = abs(psi_src - psi_ref) % (2 * np.pi)
                     angle_err = min(angle_err, 2 * np.pi - angle_err) / np.pi
 
-                geo_score = np.exp(-(ratio_err / eps) ** 2) * np.exp(-(angle_err * 3.0) ** 2)
+                dist_factor = np.exp(-(ratio_err / eps) ** 2) if self.use_dist_ratio else 1.0
+                angle_factor = np.exp(-(angle_err * 3.0) ** 2) if self.use_angle else 1.0
+                geo_score = dist_factor * angle_factor
                 # Signed compatibility: C_kl in [-1, +1]
                 signed_comp = 2.0 * geo_score - 1.0
                 # Off-diagonal matrix update (symmetric)

@@ -65,7 +65,7 @@ from src.selection.anms import anms_ssc
 from .qubo_builder import QUBOBuilder
 from .annealer import SimulatedQuantumAnnealer
 from .qaoa import QAOASolver
-from .classical_baseline import HungarianSolver, ClassicalSimulatedAnnealer
+from .classical_baseline import HungarianSolver, ClassicalSimulatedAnnealer, SpectralMatchingSolver
 
 log = logging.getLogger(__name__)
 
@@ -307,7 +307,12 @@ class QUBOMatcher(BaseMatcher):
             )
 
         # ── Level 2: Quantum / classical solve ───────────────────────────────
-        solve_result = self._solve(Q, unary, pairs, src_xy, ref_xy)
+        solve_result = self._solve(
+            Q, unary, pairs, src_xy, ref_xy,
+            src_scales=src_scales, ref_scales=ref_scales,
+            src_angles=src_angles, ref_angles=ref_angles,
+            gsd_ratio=gsd_ratio,
+        )
 
         # ── Level 3: Extract matches from solution ────────────────────────────
         solution = solve_result["solution"]  # (M,) binary
@@ -405,6 +410,11 @@ class QUBOMatcher(BaseMatcher):
         pairs: np.ndarray,
         src_xy: np.ndarray,
         ref_xy: np.ndarray,
+        src_scales: Optional[np.ndarray] = None,
+        ref_scales: Optional[np.ndarray] = None,
+        src_angles: Optional[np.ndarray] = None,
+        ref_angles: Optional[np.ndarray] = None,
+        gsd_ratio: float = 1.0,
     ) -> Dict[str, Any]:
         """Dispatch to the configured quantum/classical solver."""
         if self.solver_name == "sqa":
@@ -421,8 +431,32 @@ class QUBOMatcher(BaseMatcher):
                 "runtime_s": result["runtime_s"],
                 "solver": result["solver"],
             }
+        elif self.solver_name in ("hungarian_thresholded", "thresholded_hungarian"):
+            h_thresh = HungarianSolver(confidence_threshold=self.qubo_builder.tau, restrict_below_threshold=True)
+            result = h_thresh.solve(unary, pairs, src_xy, ref_xy, Q=Q)
+            return {
+                "solution": result["solution"],
+                "energy": result["energy"],
+                "linear_cost_energy": result.get("linear_cost_energy"),
+                "runtime_s": result["runtime_s"],
+                "solver": "hungarian_thresholded",
+            }
         elif self.solver_name in ("classical_sa", "sa_classical", "simulated_annealing"):
             return self._sa_classical.solve(Q)
+        elif self.solver_name == "spectral_matching":
+            sm_solver = SpectralMatchingSolver(conf_thresh=self.qubo_builder.tau)
+            result = sm_solver.solve(
+                unary, pairs, src_xy, ref_xy,
+                src_scales=src_scales, ref_scales=ref_scales,
+                src_angles=src_angles, ref_angles=ref_angles,
+                gsd_ratio=gsd_ratio,
+            )
+            return {
+                "solution": result["solution"],
+                "energy": result.get("energy", 0.0),
+                "runtime_s": result["runtime_s"],
+                "solver": "spectral_matching",
+            }
         else:
             raise ValueError(f"Unknown solver: {self.solver_name!r}")
 
