@@ -373,9 +373,11 @@ def sift_ransac_baseline(
 
     good = []
     for m_tuple in matches:
-        if len(m_tuple) == 2:
-            m, n = m_tuple
-            if m.distance < ratio_thresh * n.distance:
+        if len(m_tuple) >= 1:
+            m = m_tuple[0]
+            if ratio_thresh is None or ratio_thresh >= 1.0:
+                good.append(m)
+            elif len(m_tuple) >= 2 and m.distance < ratio_thresh * m_tuple[1].distance:
                 good.append(m)
 
     if len(good) < 4:

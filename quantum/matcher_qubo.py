@@ -82,11 +82,16 @@ _DEFAULTS: Dict[str, Any] = {
     "ratio_thresh": 0.80,      # Lowe ratio test (relaxed — QUBO handles global selection)
 
     # QUBO builder parameters
+    "formulation_version": "v2", # 'v1' (original) or 'v2' (similarity-invariant, dynamic lambda)
     "lambda_penalty": 5.0,     # One-to-one constraint strength
     "alpha": 0.6,              # Descriptor vs. geometry weight
     "pair_weight": 1.0,        # Pairwise geometric consistency weight
     "max_pairs": 150,          # Maximum QUBO variables (M)
     "unary_threshold": 0.15,   # Minimum affinity to include a pair
+    "use_mutual_nn": True,     # Enforce mutual NN in v2 candidate selection
+    "use_ratio_test": True,    # Enforce Lowe ratio in v2 candidate selection
+    "dynamic_lambda": True,    # Dynamic lambda from max affinity gain
+    "lambda_margin": 1.25,     # Margin over max affinity gain for lambda
 
     # SQA parameters
     "sqa_trotter": 16,
@@ -130,6 +135,7 @@ class QUBOMatcher(BaseMatcher):
         self.ratio_thresh: float = float(cfg["ratio_thresh"])
         self.conf_thresh: float = float(cfg["confidence_threshold"])
         self.max_log_scale_dev: float = float(cfg["max_log_scale_deviation"])
+        self.formulation_version: str = str(cfg.get("formulation_version", "v2")).lower()
 
         # QUBO builder
         self.qubo_builder = QUBOBuilder(
@@ -138,6 +144,12 @@ class QUBOMatcher(BaseMatcher):
             pair_weight=float(cfg["pair_weight"]),
             max_pairs=int(cfg["max_pairs"]),
             unary_threshold=float(cfg["unary_threshold"]),
+            formulation_version=self.formulation_version,
+            ratio_thresh=float(cfg.get("ratio_thresh", 0.80)),
+            use_mutual_nn=bool(cfg.get("use_mutual_nn", True)),
+            use_ratio_test=bool(cfg.get("use_ratio_test", True)),
+            dynamic_lambda=bool(cfg.get("dynamic_lambda", True)),
+            lambda_margin=float(cfg.get("lambda_margin", 1.25)),
         )
 
         # Solvers
@@ -421,13 +433,27 @@ class QUBOMatcher(BaseMatcher):
             }
 
         src_list, ref_list, conf_list, scale_list, angle_list = [], [], [], [], []
+        seen_src = set()
+        seen_ref = set()
 
-        for k in selected:
+        # Sort selected by unary affinity descending so highest confidence matches are evaluated first
+        selected_aff = [float(unary[int(pairs[k, 0]), int(pairs[k, 1])]) for k in selected]
+        order = np.argsort(-np.array(selected_aff))
+        selected_sorted = selected[order]
+
+        for k in selected_sorted:
             i, j = int(pairs[k, 0]), int(pairs[k, 1])
             aff = float(unary[i, j])
 
             if aff < self.conf_thresh:
                 continue
+
+            # In v2: greedy one-to-one conflict resolution (keep higher-confidence match)
+            if self.formulation_version == "v2":
+                if i in seen_src or j in seen_ref:
+                    continue
+                seen_src.add(i)
+                seen_ref.add(j)
 
             src_list.append(src_xy[i])
             ref_list.append(ref_xy[j])

@@ -142,6 +142,53 @@ class TestQUBOBuilder(unittest.TestCase):
         self.assertAlmostEqual(QUBOBuilder.energy(Q, x1), 2.0)
         self.assertAlmostEqual(QUBOBuilder.energy(Q, x2), 2.0)  # 1 + 2 - 2*0.5
 
+    def test_T_QM16_pairwise_similarity_invariance(self):
+        """T-QM16: Pairwise energy of true match pairs is invariant under rotation and scale."""
+        builder_v2 = QUBOBuilder(formulation_version="v2", alpha=0.0)
+        p1 = np.array([25.0, 30.0], dtype=np.float32)
+        p2 = np.array([75.0, 80.0], dtype=np.float32)
+        src_xy = np.vstack([p1, p2])
+        src_scales = np.array([2.0, 3.0], dtype=np.float32)
+        src_angles = np.array([15.0, 45.0], dtype=np.float32)
+
+        data_base = builder_v2.build(
+            src_xy, src_xy,
+            src_scales=src_scales, ref_scales=src_scales,
+            src_angles=src_angles, ref_angles=src_angles,
+            gsd_ratio=1.0,
+        )
+        pairs_base = data_base["pairs"]
+        k0 = next(k for k, (i, j) in enumerate(pairs_base) if i == 0 and j == 0)
+        k1 = next(k for k, (i, j) in enumerate(pairs_base) if i == 1 and j == 1)
+        base_w = data_base["Q"][k0, k1]
+
+        rot_deg = 45.0
+        rot_rad = np.radians(rot_deg)
+        scale = 1.5
+        trans = np.array([10.0, -20.0], dtype=np.float32)
+        R = np.array([[np.cos(rot_rad), -np.sin(rot_rad)],
+                      [np.sin(rot_rad),  np.cos(rot_rad)]], dtype=np.float32)
+
+        ref_xy = (scale * (src_xy @ R.T) + trans).astype(np.float32)
+        ref_scales = (src_scales * scale).astype(np.float32)
+        ref_angles = ((src_angles + rot_deg) % 360.0).astype(np.float32)
+
+        data_trans = builder_v2.build(
+            src_xy, ref_xy,
+            src_scales=src_scales, ref_scales=ref_scales,
+            src_angles=src_angles, ref_angles=ref_angles,
+            gsd_ratio=1.0 / scale,
+        )
+        pairs_trans = data_trans["pairs"]
+        k0_t = next(k for k, (i, j) in enumerate(pairs_trans) if i == 0 and j == 0)
+        k1_t = next(k for k, (i, j) in enumerate(pairs_trans) if i == 1 and j == 1)
+        trans_w = data_trans["Q"][k0_t, k1_t]
+
+        np.testing.assert_allclose(
+            trans_w, base_w, atol=1e-4,
+            err_msg=f"Pairwise energy changed from {base_w} to {trans_w} under rotation/scale"
+        )
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # T-QM04 – T-QM05: SimulatedQuantumAnnealer tests
@@ -397,6 +444,29 @@ class TestQUBOMatcher(unittest.TestCase):
         for solver in ["sqa", "qaoa", "classical"]:
             m = QUBOMatcher(config={"solver": solver})
             self.assertEqual(m.matcher_id, f"qubo_{solver}")
+
+    def test_T_QM17_zero_constraint_violations_v2(self):
+        """T-QM17: QUBO v2 with dynamic lambda achieves 0% one-to-one constraint violations."""
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest("OpenCV not available")
+        from quantum.benchmark import _make_synthetic_pair, _constraint_violation
+        from quantum.matcher_qubo import QUBOMatcher
+        pair = _make_synthetic_pair(size=128, n_true_matches=15, rotation_deg=8.0, scale=1.15, seed=42)
+        matcher = QUBOMatcher(config={
+            "formulation_version": "v2",
+            "solver": "sqa",
+            "num_keypoints": 30,
+            "max_pairs": 40,
+            "sqa_sweeps": 200,
+            "sqa_reads": 3,
+        })
+        res = matcher.match(pair["src"], pair["ref"], gsd_ratio=1.15)
+        sol = res.matcher_params.get("qubo_solution")
+        pairs = res.matcher_params.get("qubo_pairs")
+        cv = _constraint_violation(sol, pairs)
+        self.assertEqual(cv, 0.0, f"Expected 0.0 constraint violation in v2, got {cv}")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
