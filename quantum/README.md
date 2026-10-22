@@ -119,8 +119,8 @@ Five methods were run through the same bare decoder on 30 test seeds with the sa
 > [!IMPORTANT]
 > **Attribution of the hungarian-vs-v3 gap:**
 > - **Scale mask:** `h_bare` vs `h_scalemask` differ by ≤0.2% F1 on every condition. **The scale mask explains essentially none of the gap.**
-> - **Threshold / unmatched:** `h_bare` (conf=0.20, all keypoints forced to match) has substantially lower recall than `v3_unary_only` and `sa_v3` on high-ambiguity conditions (e.g. `rotation_45`: h_bare R=8.8% vs v3_unary R=19.4%; `rotation_90`: h_bare R=6.8% vs v3_unary R=27.8%). **The gap comes entirely from plain Hungarian forcing full N×N assignment across all keypoints vs. QUBO operating only on the filtered candidate subset.** `hungarian_tau` (restricted assignment, same candidate list) recovers less recall still, because `restrict=True` inflates the cost of sub-threshold entries to 1e6 rather than dropping them.
-> - `maxweight_matching` (allowing unmatched keypoints with $w_k = a_k - \tau$, on the same candidate list) matches `v3_unary_only` on 99.72% of seeds.
+> - **Dense assignment vs. candidate graph (Item 1 finding):** `HungarianSolver.solve` executes linear assignment on the unconstrained dense $(N_s, N_r)$ matrix without masking non-candidate entries. Spurious keypoint pairings with high raw cosine similarity (which failed MNN/ratio filtering) steal keypoints from valid candidate pairs in `pairs`. Furthermore, standard Hungarian (`scipy.optimize.linear_sum_assignment`) is **cardinality-first** (forces $\min(N_s, N_r)$ total assignments) without dummy slack nodes, so setting sub-threshold costs to $1e6$ cannot drop pairs.
+> - **Weight-first equivalence:** In contrast, `solve_maxweight_matching` is **weight-first** and embeds candidates into an augmented $(N_s+N_r) \times (N_r+N_s)$ matrix with dummy slack nodes at cost 0, operating strictly on the candidate graph. When formulated with candidate profit $w_k = a_k - \tau$, `maxweight_matching` matches unary-only QUBO (`v3_unary_only`) on **99.72% of test instances (359 of 360 seeds)**. The gain over plain Hungarian comes from restricting optimization to the candidate graph and allowing non-positive candidates to remain unmatched via slack nodes.
 
 ---
 
@@ -202,34 +202,41 @@ When Lowe's ratio test is removed, multiple candidate matches per keypoint are p
 | 229 | 13.3 | 3.1 | 5.00 | 15 | 0.0 | 0.0 | 0.00 | 3 | −5.00 |
 | **MEAN** | **16.4** | **2.0** | **3.49** | | **47.2** | **1.6** | **3.07** | | **−0.42** |
 
-**Recall dropped on 9/30 seeds; equal on 21/30; never rose.** Paired $\Delta F_1 = -0.42\%$ [95% CI: $-0.88\%, -0.04\%$].
+**Recall behavior:** Nearly identical, never higher; pairwise terms reduced recall on 9/30 seeds in `combined/mnn_only` (equal on 21/30; never rose). Paired $\Delta F_1 = -0.42\%$ [95% CI: $-0.88\%, -0.04\%$].
 
 > [!IMPORTANT]
-> **Precision↑ + Recall↓ + F1↓ in combined/mnn_only explained:**
+> **Precision↑ + Recall↓ + F1↓ in combined/mnn_only mechanism:**
 > - `sa_v3` prunes all but 2–6 candidates per seed. On 9 of 30 seeds, at least one pruned candidate was a true match (recall drops from 2.0% mean to 1.6% mean).
-> - On those seeds, `sa_v3` achieves 100% precision on a smaller set (N=2–6), but the loss of a true match causes F1 to fall.
-> - **The prior README claim "recall is identical" was wrong for this cell.** It held on most individual seeds and on the default filter, but not on `combined/mnn_only` where compound distortion plus repetitive structure causes pairwise penalties to prune genuine inliers.
+> - On those seeds, `sa_v3` achieves higher precision on a smaller set (N=2–6), but the loss of true inliers causes F1 to fall.
+> - **Empirical mechanism demonstrated across the 9 seeds:**
+>   - *Isolated true candidates (Seeds 210, 214, 215):* Exactly 1 true candidate exists in the candidate set. It lacks a mutually reinforcing true partner and is suppressed by competing false clusters and negative cross-terms.
+>   - *Broken geometric consistency under compound distortion (Seeds 200, 209, 229):* True candidates actively penalize each other because non-affine perspective distortion and extreme photometric degradation violate the similarity assumption (e.g. Seed 200 has 2/3 of true candidate pairs with positive energy penalties $C_{kl} < 0$; on Seed 229, the two true candidates penalize each other with $+0.2076$).
+>   - *Annealing competition (Seeds 201, 207, 217):* True candidates receive weak mutual reward ($-0.026$ to $-0.171$) but are overwhelmed by larger false candidate cliques under MNN-only ambiguity.
 
 ---
 
 ### 4. Same-Seed SIFT (Uncapped) vs `sa_v3` Comparison (Seeds 200–229, Task 3)
 
-Both methods were run on **the same 30 seeds (200–229)** with uncapped SIFT (`nfeatures=0`) and `sa_v3` ($N_{kp}=50$ ANMS-capped). All F1 values are mean-of-per-seed ratios; delta and CI are paired per seed. SIFT uses `ratio_thresh=0.75` + RANSAC, `sa_v3` uses the bare decoder (no scale mask).
+Both methods were evaluated on **the same 30 seeds (200–229)** across all 12 conditions. SIFT uses OpenCV SIFT with uncapped budget (`nfeatures=0`), Lowe ratio test (0.75), and RANSAC homography. `sa_v3` uses the matched 50-keypoint budget ($N_{kp}=50$ ANMS-capped) with the bare decoder (no scale mask).
 
-| Condition | SIFT F1 (%) | `sa_v3` F1 (%) | Paired $\Delta F_1$ (%) | 95% CI | SIFT fails/30 | sa_v3 fails/30 |
-|:---|:---:|:---:|:---:|:---:|:---:|:---:|
-| `easy` | 70.7% | 29.9% | −40.76% | [−45.71%, −35.68%] * | 0/30 | 0/30 |
-| `noise_10` | 50.9% | 16.0% | −34.88% | [−39.09%, −30.54%] * | 0/30 | 0/30 |
-| `noise_25` | 15.4% | 1.7% | −13.73% | [−15.33%, −12.03%] * | 0/30 | 3/30 |
-| `illumination` | 36.5% | 21.3% | −15.12% | [−19.05%, −11.12%] * | 0/30 | 0/30 |
-| `partial_overlap` | 69.1% | 32.0% | −37.06% | [−42.85%, −30.22%] * | 0/30 | 0/30 |
-| `rotation_45` | 76.6% | 31.3% | −45.28% | [−50.01%, −40.21%] * | 0/30 | 0/30 |
-| `rotation_90` | 85.8% | 41.9% | −43.92% | [−49.36%, −37.99%] * | 0/30 | 0/30 |
-| `scale_0.5` | 51.2% | 6.6% | −44.64% | [−46.66%, −42.23%] * | 0/30 | 3/30 |
-| `scale_2.0` | 56.9% | 33.9% | −22.99% | [−32.12%, −13.23%] * | 1/30 | 0/30 |
-| `repeated_structure` | 14.1% | 5.6% | −8.47% | [−11.13%, −5.39%] * | 1/30 | 5/30 |
-| `combined` | 9.7% | 2.7% | −6.93% | [−8.92%, −4.79%] * | 3/30 | 12/30 |
-| `real_texture_synthetic_warp` | 75.1% | 2.7% | −72.40% | [−72.87%, −71.93%] * | 0/30 | 0/30 |
+- **Recall denominator:** Evaluated against `n_possible`, defined as the total count of detectable keypoints in the source image whose ground-truth projection $H_{true} \tilde{p}_{src}$ falls within the reference image boundary ($0 \le x < 256$, $0 \le y < 256$). Both methods share the exact same ground-truth correspondence denominator.
+- **Inlier criterion:** A predicted match $(p_{src}, p_{ref})$ is counted as a true inlier if $\|H_{true} \tilde{p}_{src} - p_{ref}\|_2 < 3.0$ px. Failures are runs with $< 4$ inliers.
+- **Budget limitation:** `sa_v3` is capped at $N_{kp} = 50$ ANMS keypoints, bounding its maximum achievable recall to $50 / n_{possible}$ (typically $\le 20\%–35\%$). Uncapped SIFT detects 200–800 keypoints, allowing high recall (40%–85%) and robust homography fits.
+
+| Condition | SIFT Inl | SIFT Prec (%) | SIFT MedErr (px) | SIFT Fails | sa_v3 Inl | sa_v3 Prec (%) | sa_v3 MedErr (px) | sa_v3 Fails | SIFT F1 (%) | sa_v3 F1 (%) | Paired $\Delta F_1$ (%) [95% CI] |
+|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| `easy` | 53.3 | 100.0% | 0.19 | 0/30 | 15.0 | 97.3% | 0.20 | 0/30 | 70.7% | 29.9% | −40.76% [−45.71%, −35.68%] * |
+| `noise_10` | 44.6 | 99.5% | 0.51 | 0/30 | 10.0 | 92.0% | 0.64 | 0/30 | 50.9% | 16.0% | −34.88% [−39.09%, −30.54%] * |
+| `noise_25` | 20.8 | 98.0% | 0.84 | 0/30 | 2.1 | 63.9% | 27.04 | 28/30 | 15.4% | 1.7% | −13.73% [−15.33%, −12.03%] * |
+| `illumination` | 13.1 | 99.2% | 0.40 | 1/30 | 6.4 | 91.8% | 0.43 | 3/30 | 36.5% | 21.3% | −15.12% [−19.05%, −11.12%] * |
+| `partial_overlap` | 30.7 | 100.0% | 0.17 | 0/30 | 9.3 | 97.5% | 0.17 | 0/30 | 69.1% | 32.0% | −37.06% [−42.85%, −30.22%] * |
+| `rotation_45` | 61.3 | 99.9% | 0.31 | 0/30 | 15.8 | 97.4% | 0.32 | 0/30 | 76.6% | 31.3% | −45.28% [−50.01%, −40.21%] * |
+| `rotation_90` | 83.5 | 100.0% | 0.51 | 0/30 | 26.0 | 99.2% | 0.51 | 0/30 | 85.8% | 41.9% | −43.92% [−49.36%, −37.99%] * |
+| `scale_0.5` | 39.2 | 100.0% | 0.22 | 0/30 | 3.3 | 82.4% | 10.44 | 16/30 | 51.2% | 6.6% | −44.64% [−46.66%, −42.23%] * |
+| `scale_2.0` | 14.6 | 86.7% | 24.64 | 5/30 | 5.8 | 95.7% | 1.17 | 7/30 | 56.9% | 33.9% | −22.99% [−32.12%, −13.23%] * |
+| `repeated_structure` | 8.3 | 85.9% | 19.37 | 5/30 | 3.1 | 60.6% | 19.29 | 18/30 | 14.1% | 5.6% | −8.47% [−11.13%, −5.39%] * |
+| `combined` | 5.9 | 70.3% | 27.12 | 11/30 | 1.6 | 46.9% | 59.96 | 26/30 | 9.7% | 2.7% | −6.93% [−8.92%, −4.79%] * |
+| `real_texture_synthetic_warp` | 536.1 | 100.0% | 0.24 | 0/30 | 12.3 | 96.6% | 0.16 | 0/30 | 75.1% | 2.7% | −72.40% [−72.87%, −71.93%] * |
 
 > [!WARNING]
 > On every condition on the same seeds, uncapped SIFT decisively outperforms `sa_v3`. The $\Delta F_1$ ranges from −7% to −72%, all statistically significant. The QUBO's matched 50-keypoint budget is the primary limiting factor.
@@ -288,7 +295,8 @@ All conditions except `real_texture_synthetic_warp` use **fully synthetic 256×2
 
 ### 1. Does the QUBO formulation beat classical methods on any condition tested?
 - **Against Hungarian / Linear Sum Assignment:**
-  - Plain Hungarian matching forced full bipartite matching across all keypoints. When formulated as maximum-weight bipartite matching allowing unmatched keypoints (`maxweight_matching` with profit $w_k = a_k - \tau$), it matches unary-only QUBO (`v3_unary_only`) on **99.72% of test instances (359 of 360 seeds)**. The gain over Hungarian comes entirely from allowing unmatched keypoints (dropping pairs with $a_k \le \tau$), not from QUBO optimization.
+  - Plain Hungarian (`HungarianSolver.solve`) runs on the unconstrained dense $(N_s, N_r)$ matrix without restricting to candidate edges, allowing spurious non-candidate pairs with high raw cosine similarity (which failed MNN/ratio filtering) to steal keypoints from valid candidate pairs. Furthermore, standard Hungarian (`linear_sum_assignment`) is **cardinality-first** (forces $\min(N_s, N_r)$ matches) without dummy slack nodes, so penalizing sub-threshold entries to $1e6$ cannot drop pairs.
+  - When formulated as maximum-weight bipartite matching strictly on the candidate graph with profit $w_k = a_k - \tau$ and dummy slack nodes (`maxweight_matching`), it is **weight-first** and matches unary-only QUBO (`v3_unary_only`) on **99.72% of test instances (359 of 360 seeds)**. The gain over plain Hungarian comes from restricting optimization to candidate edges and permitting unmatched keypoints via slack nodes, not from QUBO optimization.
   - Adding signed pairwise geometric consistency terms (`sa_v3`) improves precision over unary-only assignment by pruning geometrically inconsistent decoys. Measured precision gains per condition:
     - `noise_25`: 28.4% $\to$ 72.8%
     - `scale_0.5`: 36.2% $\to$ 84.4%
@@ -302,7 +310,7 @@ All conditions except `real_texture_synthetic_warp` use **fully synthetic 256×2
     - `rotation_90`: 94.6% $\to$ 99.2%
     - `noise_10`: 73.6% $\to$ 92.2%
     - `real_texture_synthetic_warp`: 82.2% $\to$ 96.6%
-  - **Recall behavior:** Under the default filter, recall is essentially identical with and without pairwise terms (e.g. `easy` 18.2% vs 18.2%, `noise_25` 0.86% vs 0.86%, `partial_overlap` 19.9% vs 19.9%) because the candidate set has almost no competing alternatives. Pairwise terms only prune candidates; they never recover new inliers. However, under high ambiguity (e.g. `combined` / `mnn_only`), compound distortions cause pairwise terms to prune true inliers as well, dropping recall (2.0% $\to$ 1.6%) and resulting in a net F1 loss.
+  - **Recall behavior:** Nearly identical, never higher; pairwise terms reduced recall on 9/30 seeds in `combined/mnn_only` (2.0% $\to$ 1.6% mean recall, resulting in a net F1 loss) because non-affine perspective/illumination distortions violate similarity invariants and cause true correspondences to penalize each other. Under the default filter, recall is identical across almost all seeds because the candidate set has few competing decoys. Pairwise terms only prune candidates; they never recover new inliers.
   - **Statistical significance counts:**
     - Under the default filter (MNN + ratio), 10 of 12 conditions show statistically significant $\Delta F_1 > 0$ (95% bootstrap CI strictly positive), but for `noise_25` (+0.03% F1 points, CI: [+0.02, +0.04]) and `real_texture_synthetic_warp` (+0.01% F1 points, CI: [+0.005, +0.008]) the effect size is practically negligible.
     - Under the high-ambiguity filter (`mnn_only`), `combined` suffers a **statistically significant LOSS of 0.42 F1 points** ($-0.0042$, 95% CI: $[-0.0088, -0.0004]$) because compound distortion causes pairwise geometric penalties to prune true inliers.
