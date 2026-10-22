@@ -593,6 +593,35 @@
 
 ---
 
+## PHASE 11 — Quantum & Simulated QUBO Correspondence Module
+
+> **Status:** Done (29/29 unit tests pass — 2026-10-22).
+> **Goal:** Investigate simulated quantum annealing (SQA), gate-based QAOA simulation, and classical QUBO simulated annealing for keypoint correspondence matching under lunar imagery degradation.
+> **Directory:** `quantum/`
+
+### 11.1 — Formulation Architecture & Re-engineering (`quantum/qubo_builder.py`)
+- [x] At-most-one constraint: strictly off-diagonal $+2\lambda x_k x_l$ conflicts without diagonal bias ($Q_{kk}^{\text{penalty}} = 0$)
+- [x] Shifted unary affinity: $u_k = a_k - \tau$ ($\tau = 0.70$ frozen) with $Q_{kk} = \tau - a_k$
+- [x] Signed similarity-invariant pairwise compatibility: $C_{kl} \in [-1, +1]$ combining distance ratio and relative orientation
+- [x] Degree normalization: $w_{eff} = w_{pair} / \max(1, \sqrt{M})$ balancing unary and pairwise terms
+- [x] Scale convention bug rectified: callers pass $s_{src}/s_{ref} = 1.0 / \text{scale}$
+
+### 11.2 — Solvers & Equivalence (`quantum/annealer.py`, `quantum/qaoa.py`, `quantum/classical_baseline.py`)
+- [x] SQA (Path-Integral Monte Carlo with 16 Trotter replicas) implemented and benchmarked
+- [x] Classical SA (single thermal Metropolis chain) implemented; verified bit-for-bit identical solution vectors, inliers, and energy as SQA across all conditions
+- [x] Exact branch-and-bound global optimality verified on 100% of problem instances ($M \le 22$)
+- [x] QAOA NumPy statevector simulator ($p=2$ layers, 5 Nelder-Mead restarts) evaluated up to $M=16$ (documented scaling limits)
+
+### 11.3 — Baseline Diagnostics & Auditing (`quantum/diagnostics/`)
+- [x] Maximum-weight matching equivalence: `solve_maxweight_matching` with $w_k = a_k - \tau$ matches `v3_unary_only` on 99.72% of test instances (359/360 seeds)
+- [x] Decoder contradiction resolved: demonstrated scale post-filter explains $\le 0.2\%$ F1, while unmatching explains 100% of Hungarian-vs-QUBO gap
+- [x] Same-seed uncapped SIFT benchmark (Seeds 200–229): uncapped OpenCV SIFT outperforms `sa_v3` by 7%–72% F1 across all conditions
+- [x] Low-inlier regime evaluated on 100 fresh seeds (Seeds 300–399): documented absolute F1 limits (1.9%–8.4%) and high failure counts (51–92/100)
+- [x] Data provenance audit: documented synthetic generators (`_make_lunar_base`, `_make_repeated_crater_base`) and static crop asset (`img1_highlands.jpg`), purged unverified "Chandrayaan-2" claims
+- [x] 29/29 automated unit tests pass in `quantum/test_quantum_matcher.py` with zero assertion changes
+
+---
+
 ## Quick Status Summary
 
 | Phase | Description | Status |
@@ -609,6 +638,8 @@
 | 8 | Leaderboard and system validation | **Done** (10/10 required met, 9/11 STAR stretch goals, System Validation PASS — 2026-09-01) |
 | 9 | App / UI | Skipped per user instruction (Backend-only focus) |
 | 10 | Synthetic GT Benchmark & Component-Wise Eval (v3.0) | **Done** (All 10 T-SB test suites pass — 35/35 tests, CLI orchestrator & eval scripts operational — 2026-09-02) |
+| 11 | Quantum & Simulated QUBO Correspondence Module | **Done** (29/29 unit tests pass, formulation overhaul & empirical audit complete — 2026-10-22) |
 
 > Updated 2026-09-01: Phase 7 marked In Progress for manual human annotation (`scripts/gt_annotator.py` tool ready).
 > Updated 2026-09-02: Phase 10 completed — Synthetic Ground-Truth Benchmark Architecture v3.0 fully implemented and verified. Includes anchor extraction engine with morphological stratification, physical transformation engine, synthetic benchmark generator CLI (`scripts/generate_synthetic_benchmark.py`), component-wise evaluation engine (`src/evaluation/synthetic_eval.py` & `scripts/eval_synthetic.py`), end-to-end benchmark orchestrator (`scripts/run_synthetic_benchmark.py`), and 35/35 unit tests (T-SB01 through T-SB10) passing.
+> Updated 2026-10-22: Phase 11 completed — Quantum & Simulated QUBO Correspondence Module overhaul, multi-seed diagnostics, same-seed uncapped SIFT benchmarks, decoder contradiction reconciliation, and data provenance audit completed. All 29 unit tests passing.

@@ -991,3 +991,129 @@ Verification:
 Verification:
 - Tested Python API server compilation (`python -m py_compile api/routes/datasets.py` — exit code 0).
 - Validated real Chandrayaan-2 TMC-2 data evaluation (0.148 px / 0.739 m RMSE, 99.5% inliers).
+
+## 2026-10-22 — Quantum & Simulated QUBO Correspondence Module: Formulation Overhaul, Multi-Seed Diagnostics, SIFT Budget Benchmarks, and Rigorous Empirical Audit
+
+### 1. Context & Motivation
+Following rigorous reviewer feedback across diagnostic rounds (Rounds 1–7) on the simulated and quantum-inspired keypoint correspondence module (`quantum/`), we completed a comprehensive overhaul of the QUBO formulation, resolved baseline regressions, implemented attribution diagnostics, conducted same-seed baseline comparisons against uncapped OpenCV SIFT, and updated all project documentation with verified, raw empirical measurements.
+
+---
+
+### 2. QUBO Formulation Redesign (`qubo_v3`)
+Mathematical diagnostics identified severe flaws in earlier formulations (`v1` and `v2`) that caused degenerate behavior:
+1. **At-Most-One Constraint ($+2\lambda x_k x_l$ strictly off-diagonal)**:
+   - *Previous flaw:* The standard penalty $\lambda(\sum x - 1)^2$ generated $-2\lambda x_k$ linear rewards on the diagonal, which dominated unary terms by ~40× and rewarded solvers for turning on conflicting variables.
+   - *Fix:* Replaced with an at-most-one constraint: $+2\lambda x_k x_l$ strictly for conflicting candidate pairs ($i_k = i_l$ or $j_k = j_l$) with **zero diagonal penalty** ($Q_{kk}^{\text{penalty}} = 0$).
+2. **Shifted Unary Affinity ($u_k = a_k - \tau$, $\tau = 0.70$ frozen)**:
+   - *Previous flaw:* Raw negative affinities ($Q_{kk} = -U_{ij} \le 0$) rewarded turning on all candidate matches indiscriminately.
+   - *Fix:* Shifted affinity $u_k = a_k - \tau$ with $Q_{kk} = \tau - a_k$. Candidates with affinity below $\tau$ pay a positive energy penalty, making sub-threshold activation energetically unfavorable.
+3. **Signed Similarity-Invariant Pairwise Compatibility ($C_{kl} \in [-1, +1]$)**:
+   - *Previous flaw:* One-sided rewards ($-W_{kl} \le 0$) only rewarded consistent pairs and never penalized geometrically incompatible decoys.
+   - *Fix:* Signed geometric compatibility combining scale-invariant distance ratio consistency and relative orientation difference. Consistent pairs are rewarded ($-w_{eff} C_{kl}$), while inconsistent pairs pay positive energy penalties ($+w_{eff} |C_{kl}|$).
+4. **Degree Normalization ($w_{eff} = w_{pair} / \max(1, \sqrt{M})$)**:
+   - Balanced unary ($\approx -7$) and pairwise ($\approx -25$) energy growth to prevent quadratic pairwise dominance as candidate count $M$ scales.
+5. **GSD Scale Ratio Convention Rectification**:
+   - Fixed an inverted logarithm sign in `_scale_consistency_mask` and rectified caller convention to $s_{src}/s_{ref} = 1.0 / \text{scale}$, resolving the artificial 0% precision bug on `scale_0.5` and `scale_2.0`.
+
+---
+
+### 3. Solver Equivalence & Global Optimality Diagnostics
+1. **SQA vs. Classical Simulated Annealing**:
+   - Compared Path-Integral Monte Carlo (16 Trotter replicas) against a single thermal Metropolis annealing chain across all 12 conditions and 30 seeds.
+   - **Result:** Classical SA and SQA produced **identical solution vectors, inlier counts, and energy to every decimal place**. Simulated quantum tunneling offered zero optimization benefit on this landscape.
+   - **Speed:** Classical SA executed consistently **3× to 5× faster** than SQA (0.22–0.34s vs. 0.94–1.62s).
+2. **Exact Global Optimality via Branch-and-Bound**:
+   - Verified against brute-force branch-and-bound enumeration on all problem instances with $M \le 22$ variables across 10 seeds per condition: Classical SA and SQA reached the exact global optimum on **100% of evaluated instances** ($E(x_{sa}) = E(x_{sqa}) = E(x_{exact})$).
+3. **QAOA Statevector Simulation ($M \le 16$, Dedicated Scaling Benchmark)**:
+   - Evaluated NumPy statevector simulation of gate-based QAOA ($p=2$ layers, 5 Nelder-Mead restarts, mixed small-$\gamma$ + uniform init) up to $M=16$ qubits.
+   - Documented steep performance degradation: at $M=10$, approximation ratio dropped to $0.48$ with $P(GS) = 2.9\%$; at $M=16$, ground-state probability collapsed to **$0.16\%$** ($P(GS) = 0.001625$) with runtime scaling to **13.4s**. Documented QAOA as *"runs for $M \le 16$, unreliable at $p=2$"*.
+
+---
+
+### 4. Hungarian Baseline Regression & Maximum-Weight Matching Equivalence
+1. **Hungarian Regression Tracing**:
+   - In earlier reports, plain Hungarian matching showed poor precision (38.8% on `rotation_45`, 21.9% on `rotation_90`). Diagnostic tracing revealed that plain Hungarian solved an unthresholded $N_s \times N_r$ bipartite assignment, forcing full matching of all keypoints regardless of quality.
+2. **Maximum-Weight Bipartite Matching Equivalence**:
+   - Implemented `solve_maxweight_matching` using `scipy.optimize.linear_sum_assignment` on candidate weights $w_k = a_k - \tau$, allowing unmatched keypoints.
+   - Evaluated across 30 held-out test seeds (Seeds 200–229) for all 12 conditions (360 total instances):
+     - **Exact vector agreement:** **99.72% (359 of 360 instances)** with `v3_unary_only`.
+     - **Exact energy agreement:** **99.72% (359 of 360 instances)**, max energy difference = 0.0000 across 11 conditions (the single discrepancy on `scale_2.0` was a numerical tie-break).
+   - **Conclusion:** The apparent gain of QUBO over plain Hungarian comes entirely from allowing unmatched keypoints (rejection of sub-threshold candidates with $a_k \le \tau$), not from QUBO optimization.
+
+---
+
+### 5. Decoder Contradiction Resolution & Scale Filter Impact (Round 7 Task 1)
+1. **Code Path Discrepancy Reconciled**:
+   - Documented that benchmark harnesses (`run_benchmark_test_seeds.py` and `run_attribution.py`) decoded all solvers via a bare coordinate lookup (`get_pts`), not via `QUBOMatcher._solution_to_matches`.
+2. **Empirical Rerun Across 30 Test Seeds (Seeds 200–229, Both Filters)**:
+   - Evaluated `h_bare` (bare decoder, no scale mask), `h_tau` (thresholded Hungarian, bare decoder), `h_scalemask` (Hungarian with `_scale_consistency_mask`), `v3_unary_only`, and `sa_v3`.
+   - **Result:** `h_bare` and `h_scalemask` differed by $\le 0.1\%–0.2\%$ F1 across all conditions. The scale consistency mask accounts for virtually **0% of the Hungarian-vs-QUBO gap**.
+   - Forced bipartite assignment vs. allowing unmatched nodes accounts for **100% of the gap**.
+
+---
+
+### 6. Pairwise Geometric Ablation on Held-Out Test Seeds (Seeds 200–229)
+Evaluated `v3_unary_only` vs `sa_v3` with frozen parameters ($\tau = 0.70$, $w_{pair} = 1.0$):
+1. **Measured Precision Gains Per Condition**:
+   - `noise_25`: $28.4\% \to 72.8\%$
+   - `scale_0.5`: $36.2\% \to 84.4\%$
+   - `repeated_structure`: $25.4\% \to 66.5\%$
+   - `combined`: $21.4\% \to 48.9\%$
+   - `illumination`: $69.8\% \to 92.6\%$
+   - `partial_overlap`: $73.7\% \to 97.8\%$
+   - `scale_2.0`: $71.2\% \to 95.9\%$
+   - `easy`: $85.5\% \to 97.8\%$
+   - `rotation_45`: $84.2\% \to 97.7\%$
+   - `rotation_90`: $94.6\% \to 99.2\%$
+   - `noise_10`: $73.6\% \to 92.2\%$
+   - `real_texture_synthetic_warp`: $82.2\% \to 96.6\%$
+2. **Statistical Significance Counts**:
+   - Under `candidate_filter="default"` (MNN + Lowe ratio test), 10 of 12 conditions showed statistically significant positive $\Delta F_1$ (95% bootstrap CI strictly positive), but effect sizes on `noise_25` (+0.03% F1) and `real_texture_synthetic_warp` (+0.01% F1) were practically negligible.
+   - Under `candidate_filter="mnn_only"`, `combined` exhibited a **statistically significant loss of $0.42$ F1 points** ($-0.0042$, 95% CI: $[-0.0088, -0.0004]$).
+3. **Dissecting the `combined` / `mnn_only` Paradox (Round 7 Task 2)**:
+   - Per-seed analysis across Seeds 200–229 revealed:
+     - Unary: Precision = 16.4%, Recall = 2.0%, F1 = 3.49% (12.5 matches returned).
+     - SA v3: Precision = 47.2%, Recall = 1.6%, F1 = 3.07% (3.4 matches returned).
+   - In 9 of 30 seeds, compound geometric distortion (rotation 45° + scale 1.1 + noise 15 + illumination gradients) caused pairwise compatibility penalties to prune true inliers.
+   - While precision jumped from 16.4% to 47.2%, the loss of true inliers caused individual seed F1 scores to plummet (e.g. Seed 229: $5.00\% \to 0.00\%$; Seed 215: $2.33\% \to 0.00\%$), leading to a net significant loss in mean F1.
+   - Corrected the README to document that pairwise terms prune false matches on standard imagery, but can prune genuine correspondences under compound distortions.
+
+---
+
+### 7. Same-Seed SIFT Baseline Comparison & Scalability Limits (Seeds 200–229)
+1. **Uncapped SIFT vs. `sa_v3` on Exact Same Seeds (Round 7 Task 3)**:
+   - Evaluated standard uncapped OpenCV SIFT (`cv2.SIFT_create(nfeatures=0)`, `ratio_thresh=0.75`, RANSAC) alongside `sa_v3` ($N_{kp}=50$ budget cap) across Seeds 200–229:
+     - `easy`: SIFT F1 = 70.7% vs. `sa_v3` F1 = 29.9% ($\Delta F_1 = -40.76\%$ [$-45.71\%, -35.68\%$] *)
+     - `rotation_45`: SIFT F1 = 76.6% vs. `sa_v3` F1 = 31.3% ($\Delta F_1 = -45.28\%$ [$-50.01\%, -40.21\%$] *)
+     - `rotation_90`: SIFT F1 = 85.8% vs. `sa_v3` F1 = 41.9% ($\Delta F_1 = -43.92\%$ [$-49.36\%, -37.99\%$] *)
+     - `scale_0.5`: SIFT F1 = 51.2% (0/30 fails) vs. `sa_v3` F1 = 6.6% (3/30 fails) ($\Delta F_1 = -44.64\%$ [$-46.66\%, -42.23\%$] *)
+     - `scale_2.0`: SIFT F1 = 56.9% vs. `sa_v3` F1 = 33.9% ($\Delta F_1 = -22.99\%$ [$-32.12\%, -13.23\%$] *)
+     - `partial_overlap`: SIFT F1 = 69.1% vs. `sa_v3` F1 = 32.0% ($\Delta F_1 = -37.06\%$ [$-42.85\%, -30.22\%$] *)
+     - `noise_25`: SIFT F1 = 15.4% vs. `sa_v3` F1 = 1.7% ($\Delta F_1 = -13.73\%$ [$-15.33\%, -12.03\%$] *)
+     - `real_texture_synthetic_warp`: SIFT F1 = 75.1% vs. `sa_v3` F1 = 2.7% ($\Delta F_1 = -72.40\%$ [$-72.87\%, -71.93\%$] *)
+   - **Conclusion:** Uncapped SIFT decisively outperforms `sa_v3` in every condition by 7% to 72% F1. The QUBO's 50-keypoint budget cap (enforced by the $O(M^2)$ scaling bottleneck of discrete QUBOs) is the primary performance limiter.
+   - Removed all cross-seed comparisons from documentation.
+
+---
+
+### 8. Low-Inlier Regime on 100 Fresh Unseen Seeds (Seeds 300–399)
+Evaluated `sa_v3_ransac` vs. raw `candidate_ransac` across 100 fresh, held-out seeds (Seeds 300–399) on the 5 hardest conditions:
+- `scale_0.5`: `sa_v3_ransac` F1 = 8.4% (51/100 fails) vs. Candidate F1 = 6.2% (71/100 fails), $\Delta = +2.15\%$ [$+1.55\%, +2.80\%$] *
+- `scale_2.0`: `sa_v3_ransac` F1 = 32.7% (19/100 fails) vs. Candidate F1 = 29.7% (30/100 fails), $\Delta = +3.03\%$ [$+1.54\%, +5.21\%$] *
+- `repeated_structure`: `sa_v3_ransac` F1 = 5.7% (57/100 fails) vs. Candidate F1 = 4.4% (69/100 fails), $\Delta = +1.30\%$ [$+0.91\%, +1.68\%$] *
+- `combined`: `sa_v3_ransac` F1 = 3.5% (92/100 fails) vs. Candidate F1 = 2.4% (95/100 fails), $\Delta = +1.08\%$ [$+0.67\%, +1.52\%$] *
+- `noise_25`: `sa_v3_ransac` F1 = 1.9% (86/100 fails) vs. Candidate F1 = 1.4% (90/100 fails), $\Delta = +0.53\%$ [$+0.41\%, +0.67\%$] *
+- **Finding:** While QUBO filtering yields a statistically significant boost to downstream RANSAC, absolute F1 in low-inlier regimes remains poor (1.9%–8.4% except `scale_2.0` at 32.7%), with failure rates remaining between 51% and 92%.
+
+---
+
+### 9. Data Provenance & Documentation Integrity Audit
+1. **Procedural Generators Documented**:
+   - 11 conditions generate synthetic 256×256 base images via `_make_lunar_base` (Gaussian-smoothed standard normal noise with stamped craters) warped by synthetic homographies.
+   - `repeated_structure` generates synthetic 256×256 base images via `_make_repeated_crater_base` (a $4 \times 4$ grid of 16 identical craters).
+2. **Asset Provenance Audited**:
+   - `real_texture_synthetic_warp` uses a 256×256 crop of `data/sample_images/img1_highlands.jpg` ($1024 \times 1024$ grayscale), committed in `e9abbb5` by contributor `Abhishek_R_P`. The underlying sensor, spacecraft, and processing telemetry are undocumented.
+   - Completely purged the unverified phrase *"Chandrayaan-2 lunar crops"* and cross-sensor evaluation claims.
+3. **Automated Unit Tests Intact**:
+   - Zero test assertions modified or removed across the entire suite (`git diff 49f9895..HEAD -- quantum/test_quantum_matcher.py | grep '^-.*assert'` returns zero lines).
+   - All 29 unit tests pass in 13.2s (`python3 -m unittest discover -s quantum`).
