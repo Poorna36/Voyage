@@ -78,32 +78,49 @@ For each condition, $x_{true}$ is constructed from inlier correspondences under 
 
 ---
 
-### 2. Hungarian Analysis & Max-Weight Bipartite Matching Equivalence (Task 1)
+### 2. Decoder Analysis: Hungarian vs. QUBO (Seeds 200–229, Both Filters)
 
-In earlier benchmarks, plain Hungarian matching showed severe performance regressions (e.g. 38.8% precision on `rotation_45`, 21.9% on `rotation_90`). Diagnostic tracing confirmed that plain Hungarian forced full bipartite matching across all keypoints without allowing unmatched nodes.
+#### Code Path for Each Method
 
-To rigorously isolate this effect, we evaluated `maxweight_matching` using `scipy.optimize.linear_sum_assignment` on the **exact same candidate list** and shifted weights ($w_k = a_k - \tau$, $\tau=0.70$) as `qubo_v3`, allowing non-positive candidates ($w_k \le 0$) to remain unmatched. We compared `maxweight_matching` directly against `v3_unary_only` (QUBO with $w_{pair} = 0$) across 30 held-out test seeds (Seeds 200–229) for all 12 conditions (360 total instances):
+**All five methods** operate on the same candidate list produced by `QUBOBuilder.build()` for a given `(candidate_filter, tau)`. The decoders differ as follows:
 
-| Condition | Seeds | Vector Agreement | Energy Agreement | Max Energy Difference |
-|:---|:---:|:---:|:---:|:---:|
-| `easy` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `noise_10` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `noise_25` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `illumination` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `partial_overlap` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `rotation_45` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `rotation_90` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `scale_0.5` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `scale_2.0` | 30/30 | **96.7% (29/30)** | **96.7% (29/30)** | 0.1272* |
-| `repeated_structure` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `combined` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| `real_texture_synthetic_warp` | 30/30 | **100.0% (30/30)** | **100.0% (30/30)** | 0.0000 |
-| **Total / Overall** | **360/360** | **99.72% (359/360)** | **99.72% (359/360)** | **0.0000** |
+| Method | Source file | Solver | Decoder | Scale mask? |
+|:---|:---|:---|:---|:---:|
+| `hungarian_bare` | `run_benchmark_test_seeds.py` L185–188 | `HungarianSolver(conf=0.20, restrict=False).solve(unary, pairs, src_xy, ref_xy)` | `get_pts(sol)` — bare index lookup into `pairs` | **No** |
+| `hungarian_tau` | `run_benchmark_test_seeds.py` L192–195 | `HungarianSolver(conf=tau, restrict=True).solve(unary, pairs, src_xy, ref_xy)` | `get_pts(sol)` — same bare decoder | **No** |
+| `v3_unary_only` | `run_attribution.py` / `run_round7_diagnostics.py` | `ClassicalSimulatedAnnealer().solve(Q_unary)` | `get_pts(sol)` — bare decoder | **No** |
+| `sa_v3` | `run_attribution.py` / `run_round7_diagnostics.py` | `ClassicalSimulatedAnnealer().solve(Q_full)` | `get_pts(sol)` — bare decoder | **No** |
+| `QUBOMatcher.match()` | `matcher_qubo.py` L319–323 | any solver | `_solution_to_matches(sol, ...)` — applies `conf_thresh` filter + `_scale_consistency_mask` | **Yes** |
 
-*\*Note on `scale_2.0`: The single mismatch out of 360 instances was due to a numerical tie-break between two candidates of identical affinity.*
+> [!CAUTION]
+> **Decoder contradiction resolved:** In prior rounds, `hungarian` in `run_benchmark_test_seeds.py` was decoded via the bare `get_pts()` function (no scale mask), not through `QUBOMatcher._solution_to_matches`. The scale mask is only applied when calling `QUBOMatcher.match()` directly. The benchmarks and attribution diagnostics used the bare decoder for all methods, so the scale mask is **not** a factor in the comparison tables above.
+
+#### Round 7 Hungarian Benchmark (Seeds 200–229, bare decoder for all methods)
+
+Five methods were run through the same bare decoder on 30 test seeds with the same candidate list:
+
+**Default candidate filter (MNN + Lowe ratio test):**
+
+| Condition | h_bare P/R/F1 (%) | h_tau P/R/F1 (%) | h_scalemask P/R/F1 (%) | v3_unary P/R/F1 (%) | sa_v3 P/R/F1 (%) |
+|:---|:---:|:---:|:---:|:---:|:---:|
+| `easy` | 94.4/17.3/28.6 | 93.3/13.4/22.9 | 95.2/17.3/28.6 | 85.5/18.2/29.3 | 97.8/18.2/**29.9** |
+| `noise_10` | 90.3/8.6/15.5 | 89.1/6.7/12.3 | 90.9/8.5/15.4 | 73.6/8.9/15.7 | 92.2/8.9/**16.0** |
+| `noise_25` | 62.1/0.8/1.6 | 54.8/0.6/1.2 | 64.6/0.8/1.6 | 28.4/0.9/**1.7** | 72.8/0.9/**1.7** |
+| `illumination` | 88.7/11.7/20.4 | 87.7/8.7/15.5 | 90.0/11.7/20.3 | 69.8/12.3/20.6 | 92.6/12.3/**21.3** |
+| `partial_overlap` | 92.3/18.8/30.2 | 91.1/15.7/25.9 | 92.3/18.8/30.2 | 73.7/19.9/30.2 | 97.8/19.9/**32.0** |
+| `rotation_45` | 88.3/8.8/15.6 | 87.3/8.5/15.2 | 90.2/8.8/15.6 | 84.2/19.4/30.7 | 97.7/19.4/**31.3** |
+| `rotation_90` | 94.0/6.8/12.5 | 93.0/6.9/12.7 | 94.0/6.8/12.5 | 94.6/27.8/41.6 | 99.2/27.8/**41.9** |
+| `scale_0.5` | 69.5/3.3/6.2 | 70.6/2.6/5.0 | 69.8/3.3/6.2 | 36.2/3.5/6.3 | 84.4/3.5/**6.6** |
+| `scale_2.0` | 88.1/20.0/31.0 | 82.9/14.6/23.6 | 89.2/20.0/31.2 | 71.2/22.0/32.2 | 95.9/21.8/**33.9** |
+| `repeated_structure` | 33.7/1.9/3.6 | 36.3/2.1/4.0 | 33.7/1.9/3.6 | 25.4/3.2/**5.7** | 66.5/3.0/5.6 |
+| `combined` | 39.6/0.9/1.8 | 27.8/0.7/1.4 | 38.1/0.9/1.7 | 21.4/1.7/**3.0** | 48.9/1.4/2.7 |
+| `real_texture_synthetic_warp` | 91.7/1.4/2.7 | 91.5/1.3/2.5 | 92.4/1.4/2.7 | 82.2/1.4/2.7 | 96.6/1.4/**2.7** |
 
 > [!IMPORTANT]
-> **Conclusion on Hungarian Baseline:** The apparent gain of QUBO over plain Hungarian comes entirely from allowing unmatched keypoints (dropping pairs with non-positive weight $a_k \le \tau$). When Hungarian matching is formulated to allow unmatched keypoints with profit $w_k = a_k - \tau$, it is mathematically and empirically identical to `v3_unary_only` on 99.72% of instances.
+> **Attribution of the hungarian-vs-v3 gap:**
+> - **Scale mask:** `h_bare` vs `h_scalemask` differ by ≤0.2% F1 on every condition. **The scale mask explains essentially none of the gap.**
+> - **Threshold / unmatched:** `h_bare` (conf=0.20, all keypoints forced to match) has substantially lower recall than `v3_unary_only` and `sa_v3` on high-ambiguity conditions (e.g. `rotation_45`: h_bare R=8.8% vs v3_unary R=19.4%; `rotation_90`: h_bare R=6.8% vs v3_unary R=27.8%). **The gap comes entirely from plain Hungarian forcing full N×N assignment across all keypoints vs. QUBO operating only on the filtered candidate subset.** `hungarian_tau` (restricted assignment, same candidate list) recovers less recall still, because `restrict=True` inflates the cost of sub-threshold entries to 1e6 rather than dropping them.
+> - `maxweight_matching` (allowing unmatched keypoints with $w_k = a_k - \tau$, on the same candidate list) matches `v3_unary_only` on 99.72% of seeds.
 
 ---
 
@@ -144,49 +161,78 @@ When Lowe's ratio test is removed, multiple candidate matches per keypoint are p
 | `scale_0.5` | 27.2% | 85.2% | 3.8% | 3.7% | 6.5% | 7.0% | +0.52% | [+0.29%, +0.73%] | * |
 | `scale_2.0` | 63.7% | 97.4% | 22.5% | 22.3% | 32.5% | 34.7% | +2.25% | [+1.42%, +3.08%] | * |
 | `repeated_structure` | 23.9% | 69.6% | 4.3% | 4.2% | 7.3% | 7.8% | +0.46% | [-0.13%, +0.89%] | (crosses 0) |
-| `combined` | 16.4% | 47.2% | 1.98% | 1.60% | 3.49% | 3.07% | **-0.42%** | **[-0.88%, -0.04%]** | **LOSS \*** |
+| `combined` | 16.4% | 47.2% | 2.0% | 1.6% | **3.49%** | **3.07%** | **-0.42%** | **[-0.88%, -0.04%]** | **LOSS \*** |
 | `real_texture_synthetic_warp` | 66.4% | 92.4% | 1.41% | 1.41% | 2.76% | 2.77% | +0.02% | [+0.01%, +0.02%] | * (negligible) |
 
-> [!NOTE]
-> **Key Observations on Pairwise Ablation:**
-> 1. **Recall is identical:** Recall is essentially identical with and without pairwise terms (e.g. `easy` 18.2% vs 18.2%, `noise_25` 0.86% vs 0.86%, `partial_overlap` 19.9% vs 19.9%). Pairwise geometric consistency terms **only prune false matches**; they never recover new true matches.
-> 2. **Precision improvements per condition:** Pairwise terms substantially prune decoys across all conditions:
->    - `noise_25`: 28.4% $\to$ 72.8%
->    - `scale_0.5`: 36.2% $\to$ 84.4%
->    - `repeated_structure`: 25.4% $\to$ 66.5%
->    - `combined`: 21.4% $\to$ 48.9%
->    - `illumination`: 69.8% $\to$ 92.6%
->    - `partial_overlap`: 73.7% $\to$ 97.8%
->    - `scale_2.0`: 71.2% $\to$ 95.9%
->    - `easy`: 85.5% $\to$ 97.8%
->    - `rotation_45`: 84.2% $\to$ 97.7%
->    - `rotation_90`: 94.6% $\to$ 99.2%
-> 3. **Statistical significance counts:**
->    - Under the **default filter**, 10/12 conditions are starred (strictly positive 95% CI), but for `noise_25` (+0.03% F1) and `real_texture_synthetic_warp` (+0.01% F1) the effect size is practically negligible.
->    - Under **`mnn_only`**, `combined` exhibits a **statistically significant loss of 0.42 F1 points** ($-0.0042$, 95% CI: $[-0.0088, -0.0004]$) because severe compound distortion distorts geometry, causing pairwise penalties to prune genuine inliers.
+#### C. Per-seed detail: `combined` / `mnn_only` (explains the F1 loss)
+
+**Aggregation method:** mean-of-per-seed ratios. Zero-match seeds: precision=0, recall=0, F1=0, included in mean (not excluded). Failed seeds (< 4 inliers): F1=0 included.
+
+| Seed | Unary P (%) | Unary R (%) | Unary F1 (%) | N | SA v3 P (%) | SA v3 R (%) | SA v3 F1 (%) | N | ΔF1 (%) |
+|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| 200 | 21.4 | 2.8 | 5.00 | 14 | 100.0 | 1.9 | 3.70 | 2 | −1.30 |
+| 201 | 15.4 | 2.0 | 3.48 | 13 | 50.0 | 1.0 | 1.92 | 2 | −1.56 |
+| 202 | 0.0 | 0.0 | 0.00 | 11 | 0.0 | 0.0 | 0.00 | 3 | 0.00 |
+| 203 | 46.2 | 5.7 | 10.08 | 13 | 100.0 | 5.7 | 10.71 | 6 | +0.63 |
+| 204 | 15.4 | 2.2 | 3.85 | 13 | 100.0 | 2.2 | 4.30 | 2 | +0.45 |
+| 205 | 23.1 | 2.5 | 4.51 | 13 | 75.0 | 2.5 | 4.84 | 4 | +0.33 |
+| 206 | 0.0 | 0.0 | 0.00 | 10 | 0.0 | 0.0 | 0.00 | 3 | 0.00 |
+| 207 | 21.4 | 4.3 | 7.23 | 14 | 66.7 | 2.9 | 5.56 | 3 | −1.67 |
+| 208 | 7.1 | 1.2 | 2.13 | 14 | 50.0 | 1.2 | 2.44 | 2 | +0.31 |
+| 209 | 41.2 | 6.6 | 11.38 | 17 | 100.0 | 5.7 | 10.71 | 6 | −0.67 |
+| 210 | 8.3 | 1.0 | 1.71 | 12 | 0.0 | 0.0 | 0.00 | 2 | −1.71 |
+| 211 | 18.8 | 2.1 | 3.70 | 16 | 100.0 | 2.1 | 4.03 | 3 | +0.32 |
+| 212 | 30.0 | 2.5 | 4.55 | 10 | 60.0 | 2.5 | 4.72 | 5 | +0.18 |
+| 213 | 15.4 | 1.9 | 3.42 | 13 | 100.0 | 1.9 | 3.77 | 2 | +0.35 |
+| 214 | 12.5 | 0.6 | 1.23 | 8 | 0.0 | 0.0 | 0.00 | 2 | −1.23 |
+| 215 | 7.7 | 1.4 | 2.33 | 13 | 0.0 | 0.0 | 0.00 | 4 | −2.33 |
+| 216 | 10.0 | 0.7 | 1.31 | 10 | 33.3 | 0.7 | 1.37 | 3 | +0.06 |
+| 217 | 18.2 | 2.4 | 4.17 | 11 | 33.3 | 1.2 | 2.27 | 3 | −1.89 |
+| 218 | 0.0 | 0.0 | 0.00 | 13 | 0.0 | 0.0 | 0.00 | 2 | 0.00 |
+| 219 | 13.3 | 2.6 | 4.40 | 15 | 33.3 | 2.6 | 4.88 | 6 | +0.48 |
+| 220 | 25.0 | 3.1 | 5.50 | 12 | 100.0 | 3.1 | 6.00 | 3 | +0.50 |
+| 221 | 35.7 | 3.7 | 6.71 | 14 | 100.0 | 3.7 | 7.14 | 5 | +0.43 |
+| 222 | 40.0 | 2.2 | 4.23 | 10 | 80.0 | 2.2 | 4.35 | 5 | +0.12 |
+| 223 | 0.0 | 0.0 | 0.00 | 12 | 0.0 | 0.0 | 0.00 | 2 | 0.00 |
+| 224 | 0.0 | 0.0 | 0.00 | 10 | 0.0 | 0.0 | 0.00 | 2 | 0.00 |
+| 225 | 45.5 | 4.0 | 7.35 | 11 | 100.0 | 4.0 | 7.69 | 5 | +0.34 |
+| 226 | 0.0 | 0.0 | 0.00 | 11 | 0.0 | 0.0 | 0.00 | 2 | 0.00 |
+| 227 | 0.0 | 0.0 | 0.00 | 11 | 0.0 | 0.0 | 0.00 | 2 | 0.00 |
+| 228 | 6.7 | 0.9 | 1.53 | 15 | 33.3 | 0.9 | 1.68 | 3 | +0.15 |
+| 229 | 13.3 | 3.1 | 5.00 | 15 | 0.0 | 0.0 | 0.00 | 3 | −5.00 |
+| **MEAN** | **16.4** | **2.0** | **3.49** | | **47.2** | **1.6** | **3.07** | | **−0.42** |
+
+**Recall dropped on 9/30 seeds; equal on 21/30; never rose.** Paired $\Delta F_1 = -0.42\%$ [95% CI: $-0.88\%, -0.04\%$].
+
+> [!IMPORTANT]
+> **Precision↑ + Recall↓ + F1↓ in combined/mnn_only explained:**
+> - `sa_v3` prunes all but 2–6 candidates per seed. On 9 of 30 seeds, at least one pruned candidate was a true match (recall drops from 2.0% mean to 1.6% mean).
+> - On those seeds, `sa_v3` achieves 100% precision on a smaller set (N=2–6), but the loss of a true match causes F1 to fall.
+> - **The prior README claim "recall is identical" was wrong for this cell.** It held on most individual seeds and on the default filter, but not on `combined/mnn_only` where compound distortion plus repetitive structure causes pairwise penalties to prune genuine inliers.
 
 ---
 
-### 4. SIFT Keypoint Budget & Tractability Analysis (Task 3)
+### 4. Same-Seed SIFT (Uncapped) vs `sa_v3` Comparison (Seeds 200–229, Task 3)
 
-In Round 4/5 comparisons, standard OpenCV SIFT failed on `scale_0.5` (21/30 failures) and `scale_2.0` (15/30 failures). Investigation revealed this was an artifact of capping SIFT's keypoint budget to $N_{kp}=50$ to match the QUBO variable limits. SIFT does not use GSD ratio or scale consistency masks.
+Both methods were run on **the same 30 seeds (200–229)** with uncapped SIFT (`nfeatures=0`) and `sa_v3` ($N_{kp}=50$ ANMS-capped). All F1 values are mean-of-per-seed ratios; delta and CI are paired per seed. SIFT uses `ratio_thresh=0.75` + RANSAC, `sa_v3` uses the bare decoder (no scale mask).
 
-When evaluated with standard uncapped keypoint detection (`cv2.SIFT_create(nfeatures=0)`), SIFT's performance changes dramatically:
-
-| Condition | Capped SIFT ($N_{kp}=50$) | Default SIFT ($N_{kp}=\text{unlimited}$) | `sa_v3` ($N_{kp}=50$) |
-|:---|:---:|:---:|:---:|
-| `scale_0.5` | F1: 4.8% (21/30 fails) | **F1: 51.2% (0/30 fails)** | F1: 6.6% (2/10 fails) |
-| `scale_2.0` | F1: 22.7% (15/30 fails) | **F1: 56.9% (5/30 fails)** | F1: 33.9% (1/10 fails) |
-| `rotation_45` | F1: 38.2% (0/30 fails) | **F1: 76.6% (0/30 fails)** | F1: 31.3% (0/10 fails) |
-| `rotation_90` | F1: 52.0% (0/30 fails) | **F1: 85.8% (0/30 fails)** | F1: 41.9% (0/10 fails) |
-| `partial_overlap` | F1: 29.9% (5/30 fails) | **F1: 69.1% (0/30 fails)** | F1: 32.0% (0/10 fails) |
-| `noise_25` | F1: 7.1% (5/30 fails) | **F1: 15.4% (0/30 fails)** | F1: 1.7% (7/10 fails) |
-| `repeated_structure` | F1: 5.3% (18/30 fails) | **F1: 14.1% (5/30 fails)** | F1: 5.6% (6/10 fails) |
-| `combined` | F1: 6.2% (18/30 fails) | **F1: 9.7% (11/30 fails)** | F1: 2.7% (8/10 fails) |
+| Condition | SIFT F1 (%) | `sa_v3` F1 (%) | Paired $\Delta F_1$ (%) | 95% CI | SIFT fails/30 | sa_v3 fails/30 |
+|:---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `easy` | 70.7% | 29.9% | −40.76% | [−45.71%, −35.68%] * | 0/30 | 0/30 |
+| `noise_10` | 50.9% | 16.0% | −34.88% | [−39.09%, −30.54%] * | 0/30 | 0/30 |
+| `noise_25` | 15.4% | 1.7% | −13.73% | [−15.33%, −12.03%] * | 0/30 | 3/30 |
+| `illumination` | 36.5% | 21.3% | −15.12% | [−19.05%, −11.12%] * | 0/30 | 0/30 |
+| `partial_overlap` | 69.1% | 32.0% | −37.06% | [−42.85%, −30.22%] * | 0/30 | 0/30 |
+| `rotation_45` | 76.6% | 31.3% | −45.28% | [−50.01%, −40.21%] * | 0/30 | 0/30 |
+| `rotation_90` | 85.8% | 41.9% | −43.92% | [−49.36%, −37.99%] * | 0/30 | 0/30 |
+| `scale_0.5` | 51.2% | 6.6% | −44.64% | [−46.66%, −42.23%] * | 0/30 | 3/30 |
+| `scale_2.0` | 56.9% | 33.9% | −22.99% | [−32.12%, −13.23%] * | 1/30 | 0/30 |
+| `repeated_structure` | 14.1% | 5.6% | −8.47% | [−11.13%, −5.39%] * | 1/30 | 5/30 |
+| `combined` | 9.7% | 2.7% | −6.93% | [−8.92%, −4.79%] * | 3/30 | 12/30 |
+| `real_texture_synthetic_warp` | 75.1% | 2.7% | −72.40% | [−72.87%, −71.93%] * | 0/30 | 0/30 |
 
 > [!WARNING]
-> **Tractability and Scaling Limitation:**
-> The discrete QUBO formulation is computationally tractable only for $M \le \sim 30$ candidate variables due to the $O(M^2)$ density of pairwise terms and exponential state space ($2^M$). This tractability ceiling forced the artificial 50-keypoint budget cap. When standard OpenCV SIFT is allowed its normal keypoint budget, **SIFT decisively outperforms the QUBO in every condition**.
+> On every condition on the same seeds, uncapped SIFT decisively outperforms `sa_v3`. The $\Delta F_1$ ranges from −7% to −72%, all statistically significant. The QUBO's matched 50-keypoint budget is the primary limiting factor.
 
 ---
 
@@ -223,6 +269,21 @@ Evaluated with statevector simulation ($p=2$ layers, 5 Nelder-Mead restarts, mix
 
 ---
 
+### 7. Data Provenance
+
+All conditions except `real_texture_synthetic_warp` use **fully synthetic 256×256 grayscale images** generated by `quantum/benchmark.py`:
+
+- **11 synthetic conditions** (`easy`, `noise_10`, `noise_25`, `illumination`, `partial_overlap`, `rotation_45`, `rotation_90`, `scale_0.5`, `scale_2.0`, `combined`): Base image generated by `_make_lunar_base(size=256, rng)` — Gaussian-smoothed standard-normal noise with 6–18 randomly sized circular craters stamped in. Warped with a known homography $H_{true}$ (scale, rotation, translation). Noise, illumination ramps, and gamma are added per condition.
+
+- **`repeated_structure`**: Base image generated by `_make_repeated_crater_base(size=256, rng)` — a grid of 16 identical craters at coordinates `[45, 95, 145, 195]² ± 2px jitter`, with a bright rim on one side. Designed to produce ambiguous descriptors.
+
+- **`real_texture_synthetic_warp`**: Base image is a **256×256 crop** of `data/sample_images/img1_highlands.jpg` (1024×1024 grayscale), with crop offset determined by seed. This file was added in commit `e9abbb5` ("Yolo and backend integrated", 3 Sep 2026) by contributor `Abhishek_R_P`. The filename suggests a lunar highlands context but **its precise origin (mission, sensor, processing level) is not documented** in the repository. The crop is warped with a known synthetic homography (scale 1.10, rotation 15°, translation 10/−8 px, noise σ=5). The label "Chandrayaan-2" has been removed — the data is a synthetic warp of an undocumented image, not a measured Chandrayaan-2 product.
+
+> [!CAUTION]
+> No Chandrayaan-2 orbital imagery or cross-sensor image pairs were used in any benchmark in this module. All matches are evaluated on synthetically generated or synthetically warped 256×256 crops. Real-world performance may differ substantially.
+
+---
+
 ## Direct Findings on the Core Research Questions
 
 ### 1. Does the QUBO formulation beat classical methods on any condition tested?
@@ -241,7 +302,7 @@ Evaluated with statevector simulation ($p=2$ layers, 5 Nelder-Mead restarts, mix
     - `rotation_90`: 94.6% $\to$ 99.2%
     - `noise_10`: 73.6% $\to$ 92.2%
     - `real_texture_synthetic_warp`: 82.2% $\to$ 96.6%
-  - **Recall is identical:** Recall is essentially identical with and without pairwise terms (e.g. `easy` 18.2% vs 18.2%, `noise_25` 0.86% vs 0.86%, `partial_overlap` 19.9% vs 19.9%). The pairwise terms only prune false matches; they do not recover new inliers.
+  - **Recall behavior:** Under the default filter, recall is essentially identical with and without pairwise terms (e.g. `easy` 18.2% vs 18.2%, `noise_25` 0.86% vs 0.86%, `partial_overlap` 19.9% vs 19.9%) because the candidate set has almost no competing alternatives. Pairwise terms only prune candidates; they never recover new inliers. However, under high ambiguity (e.g. `combined` / `mnn_only`), compound distortions cause pairwise terms to prune true inliers as well, dropping recall (2.0% $\to$ 1.6%) and resulting in a net F1 loss.
   - **Statistical significance counts:**
     - Under the default filter (MNN + ratio), 10 of 12 conditions show statistically significant $\Delta F_1 > 0$ (95% bootstrap CI strictly positive), but for `noise_25` (+0.03% F1 points, CI: [+0.02, +0.04]) and `real_texture_synthetic_warp` (+0.01% F1 points, CI: [+0.005, +0.008]) the effect size is practically negligible.
     - Under the high-ambiguity filter (`mnn_only`), `combined` suffers a **statistically significant LOSS of 0.42 F1 points** ($-0.0042$, 95% CI: $[-0.0088, -0.0004]$) because compound distortion causes pairwise geometric penalties to prune true inliers.
@@ -250,7 +311,7 @@ Evaluated with statevector simulation ($p=2$ layers, 5 Nelder-Mead restarts, mix
   - However, **absolute F1 in these low-inlier conditions remains low (1.9%–8.4% except `scale_2.0` at 32.7%)**, and **failure counts remain high** (51/100 on `scale_0.5`, 57/100 on `repeated_structure`, 86/100 on `noise_25`, 92/100 on `combined`).
 - **Against OpenCV SIFT:**
   - The discrete QUBO formulation is computationally tractable only for $M \le \sim 30$ candidate variables, which is why the matched 50-keypoint budget cap was used in benchmark comparisons.
-  - When standard OpenCV SIFT is executed with its normal uncapped budget (`nfeatures=0`), **SIFT decisively outperforms the QUBO in every condition** (e.g. 51.2% vs 8.4% F1 on `scale_0.5`, 69.1% vs 32.0% F1 on `partial_overlap`, 85.8% vs 41.9% F1 on `rotation_90`). SIFT does not require GSD ratios or scale-consistency masks.
+  - When standard OpenCV SIFT is executed with its normal uncapped budget (`nfeatures=0`) on the same seeds (200–229), **SIFT decisively outperforms the QUBO in every condition** (e.g. 51.2% vs 6.6% F1 on `scale_0.5`, 69.1% vs 32.0% F1 on `partial_overlap`, 85.8% vs 41.9% F1 on `rotation_90`, 70.7% vs 29.9% F1 on `easy`). SIFT does not require GSD ratios or scale-consistency masks.
 
 ### 2. Does SQA beat classical Simulated Annealing on the same QUBO?
 **No.** Across all 12 conditions and all tested seeds:
@@ -258,8 +319,8 @@ Evaluated with statevector simulation ($p=2$ layers, 5 Nelder-Mead restarts, mix
 - **Global Optimality:** On all problem instances where $M \le 22$, both Classical SA and SQA reached the exact global optimum computed by brute-force branch-and-bound enumeration.
 - **Speed:** Classical SA was consistently **3× to 5× faster** than SQA (0.22–0.34s vs 0.94–1.62s). Simulated quantum tunnelling in Path-Integral Monte Carlo offered no optimization benefit over single-chain thermal Metropolis annealing on these correspondence landscapes.
 
-### 3. Under what conditions is QUBO correspondence matching useful for Chandrayaan-2 images?
-QUBO correspondence matching functions strictly as a discrete combinatorial pruning filter on pre-extracted candidates. It does not generate new correspondences (recall is identical to unary candidate generation).
+### 3. Under what conditions is QUBO correspondence matching useful?
+QUBO correspondence matching functions strictly as a discrete combinatorial pruning filter on pre-extracted candidates. It does not generate new correspondences.
 - **Practical Limitations:** Scalability is strictly constrained to $M \le \sim 30$ variables, and in low-inlier regimes failure rates remain above 50%–90%. Standard continuous RANSAC with uncapped feature detectors is orders of magnitude faster (1–20ms vs 250–1200ms) and achieves substantially higher F1 scores across all operational conditions.
 - **Evaluation Scope:** All evaluations were conducted on synthetic geometric and photometric perturbations of lunar surface crops; **no independent or cross-sensor pairs were evaluated**.
 
