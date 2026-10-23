@@ -77,7 +77,7 @@ def run_attribution(test_seeds: List[int] = list(range(200, 230))) -> Dict[str, 
             cond_t0 = time.time()
 
             methods = [
-                "hungarian",
+                "hungarian_dense",
                 "hungarian_thresholded",
                 "v3_unary_only",
                 "v3_dist_only",
@@ -146,10 +146,10 @@ def run_attribution(test_seeds: List[int] = list(range(200, 230))) -> Dict[str, 
                         return s_pts[in_m], r_pts[in_m]
                     return s_pts, r_pts
 
-                # 1. Plain Hungarian
+                # 1. Plain Hungarian (Dense)
                 res_hp = h_plain.solve(unary_mat, pairs, src_xy, ref_xy)
                 s_hp, r_hp = get_pts(res_hp["solution"])
-                accum["hungarian"].append(eval_pts(s_hp, r_hp))
+                accum["hungarian_dense"].append(eval_pts(s_hp, r_hp))
 
                 # 2. Hungarian Thresholded
                 res_ht = h_thresh.solve(unary_mat, pairs, src_xy, ref_xy)

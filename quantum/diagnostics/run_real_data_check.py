@@ -105,7 +105,7 @@ def evaluate_real_texture_pair(test_seeds: List[int] = list(range(200, 230))) ->
     methods = [
         "sift_ratio_ransac",
         "sift_noratio_ransac",
-        "hungarian",
+        "hungarian_dense",
         "hungarian_thresholded",
         "spectral_matching",
         "sa_v3",
@@ -171,7 +171,7 @@ def evaluate_real_texture_pair(test_seeds: List[int] = list(range(200, 230))) ->
         t0 = time.time()
         res_hp = h_plain.solve(unary, pairs, src_xy, ref_xy)
         s_hp, r_hp = get_pts(res_hp["solution"])
-        eval_and_append("hungarian", s_hp, r_hp, time.time() - t0)
+        eval_and_append("hungarian_dense", s_hp, r_hp, time.time() - t0)
 
         # Hungarian thresholded
         t0 = time.time()

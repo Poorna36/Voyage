@@ -40,7 +40,7 @@ Empirical analysis and mathematical diagnostics revealed critical flaws in earli
 | Dimension | `qubo_v1` (Legacy) | `qubo_v2` (Intermediate) | `qubo_v3` (Corrected Formulation) |
 |---|---|---|---|
 | **One-to-One Penalty** | Fixed $\lambda = 5.0$. $\lambda(\sum x - 1)^2$ generated $-2\lambda x_k$ on diagonal, rewarding turning on variables. | Dynamic $\lambda = \max(15.0, 1.25 \max G_k)$, but retained $-2\lambda x_k$ diagonal reward (dominated unary by 40×). | **At-most-one constraint**: $+2\lambda x_k x_l$ strictly for conflicting pairs ($i_k=i_l$ or $j_k=j_l$). **Zero diagonal penalty**. |
-| **Unary Affinity Term** | Raw affinity $Q_{kk} = -U_{ij}$. Negative energy reward for all candidates regardless of quality. | Raw affinity $Q_{kk} = -U_{ij}$. Dominated by $-2\lambda$ penalty term ($\approx -15$ vs. $-650$). | **Shifted affinity**: $u_k = a_k - \tau$ ($\tau \in [0.50, 0.70]$). $Q_{kk} = \tau - a_k$. Candidates with $a_k < \tau$ cost positive energy to activate. |
+| **Unary Affinity Term** | Raw affinity $Q_{kk} = -U_{ij}$. Negative energy reward for all candidates regardless of quality. | Raw affinity $Q_{kk} = -U_{ij}$. Dominated by $-2\lambda$ penalty term ($\approx -15$ vs. $-650$). | **Shifted affinity**: $u_k = a_k - \tau$ with frozen $\tau = 0.70$ (from `hyperparameters_frozen.json`). $Q_{kk} = \tau - a_k$. Candidates with $a_k < \tau$ cost positive energy to activate. All seed 200–229 benchmarks and diagnostic dumps used $\tau = 0.70$, not 0.50. |
 | **Pairwise Geometry** | Scale-blind $|d_s/d_r - 1.0|$ and absolute orientation. Broke under scale and 45°/90° rotation. | Similarity-invariant distance and relative angle, but **one-sided rewards only** ($-W_{kl} \le 0$). Never penalized decoys. | **Signed compatibility**: $C_{kl} \in [-1, +1]$. Consistent pairs rewarded ($-w_{eff} C_{kl}$), inconsistent pairs penalized ($+w_{eff} \|C_{kl}\|$). |
 | **Scale Normalization** | None. Unary and pairwise had mismatched dimensional growth. | None. Pairwise quadratic energy grew as $\sim M^2$. | **Degree normalized**: $w_{eff} = w_{pair} / \max(1, \sqrt{M})$, balancing unary ($\approx -7$) and pairwise ($\approx -25$) scales. |
 | **Candidate Pre-filter** | Top-$K$ affinity threshold only ($U \ge 0.10$). Purity: ~30%. | Mutual Nearest Neighbor (MNN) + Lowe ratio test ($d_1/d_2 < 0.80$). Left 0 duplicate candidates per keypoint. | **Configurable**: supports `mnn_ratio` (default) and `mnn_only` (preserves ambiguity for geometric resolution). |
@@ -78,49 +78,76 @@ For each condition, $x_{true}$ is constructed from inlier correspondences under 
 
 ---
 
-### 2. Decoder Analysis: Hungarian vs. QUBO (Seeds 200–229, Both Filters)
+### 2. Decoder Analysis & Baseline Fix (Seeds 200–229, Both Filters)
 
 #### Code Path for Each Method
 
-**All five methods** operate on the same candidate list produced by `QUBOBuilder.build()` for a given `(candidate_filter, tau)`. The decoders differ as follows:
+All methods operate on the same candidate list produced by `QUBOBuilder.build()` for a given `(candidate_filter, tau)`. The decoders differ as follows:
 
 | Method | Source file | Solver | Decoder | Scale mask? |
 |:---|:---|:---|:---|:---:|
-| `hungarian_bare` | `run_benchmark_test_seeds.py` L185–188 | `HungarianSolver(conf=0.20, restrict=False).solve(unary, pairs, src_xy, ref_xy)` | `get_pts(sol)` — bare index lookup into `pairs` | **No** |
-| `hungarian_tau` | `run_benchmark_test_seeds.py` L192–195 | `HungarianSolver(conf=tau, restrict=True).solve(unary, pairs, src_xy, ref_xy)` | `get_pts(sol)` — same bare decoder | **No** |
-| `v3_unary_only` | `run_attribution.py` / `run_round7_diagnostics.py` | `ClassicalSimulatedAnnealer().solve(Q_unary)` | `get_pts(sol)` — bare decoder | **No** |
-| `sa_v3` | `run_attribution.py` / `run_round7_diagnostics.py` | `ClassicalSimulatedAnnealer().solve(Q_full)` | `get_pts(sol)` — bare decoder | **No** |
+| `hungarian_dense` | `classical_baseline.py` L44–138 | `HungarianSolver(conf=0.20, restrict_to_candidates=False)` | `get_pts(sol)` — bare index lookup into `pairs` | **No** |
+| `hungarian_candidates` | `classical_baseline.py` L44–138 | `HungarianSolver(conf=0.20, restrict_to_candidates=True)` | `get_pts(sol)` — bare index lookup into `pairs` | **No** |
+| `maxweight_matching` | `classical_baseline.py` L557–634 | `MaxWeightMatchingSolver(tau=tau)` | `get_pts(sol)` — bare index lookup into `pairs` | **No** |
+| `v3_unary_only` | `matcher_qubo.py` / `qubo_builder.py` | `ClassicalSimulatedAnnealer().solve(Q_unary)` | `get_pts(sol)` — bare decoder | **No** |
+| `sa_v3` | `matcher_qubo.py` / `qubo_builder.py` | `ClassicalSimulatedAnnealer().solve(Q_full)` | `get_pts(sol)` — bare decoder | **No** |
 | `QUBOMatcher.match()` | `matcher_qubo.py` L319–323 | any solver | `_solution_to_matches(sol, ...)` — applies `conf_thresh` filter + `_scale_consistency_mask` | **Yes** |
 
 > [!CAUTION]
-> **Decoder contradiction resolved:** In prior rounds, `hungarian` in `run_benchmark_test_seeds.py` was decoded via the bare `get_pts()` function (no scale mask), not through `QUBOMatcher._solution_to_matches`. The scale mask is only applied when calling `QUBOMatcher.match()` directly. The benchmarks and attribution diagnostics used the bare decoder for all methods, so the scale mask is **not** a factor in the comparison tables above.
+> **Decoder contradiction & Round 5 provenance resolved:** In prior rounds, `hungarian` in `run_benchmark_test_seeds.py` was decoded via the bare `get_pts()` function (no scale mask), not through `QUBOMatcher._solution_to_matches`. The scale mask is only applied when calling `QUBOMatcher.match()` directly. Furthermore, Round 5 Table 3A reported `hungarian` precision 21.9% on `rotation_90` because it evaluated unmasked `res["src_xy"]` (26.6 matches from dense matrix) instead of candidate vector `res["solution"]` (6.8 matches, 94.0% precision). Inliers (5.7 vs 6.6) and recall (6.5% vs 6.8%) were identical.
 
-#### Round 7 Hungarian Benchmark (Seeds 200–229, bare decoder for all methods)
+#### Round 7 Baseline Fix & Benchmark (Seeds 200–229, bare decoder for all methods)
 
 Five methods were run through the same bare decoder on 30 test seeds with the same candidate list:
+- `hungarian_dense`: Plain Hungarian on the unconstrained dense $(N_s, N_r)$ matrix, forced cardinality. Decoys outside `pairs` steal keypoints, then non-candidates are dropped at decoding.
+- `hungarian_candidates`: Hungarian restricted strictly to candidate edges (non-candidate entries masked with $1e9$), forced cardinality.
+- `maxweight_matching`: Maximum-weight bipartite matching on candidate edges with profit $w_k = a_k - \tau$, allowing unmatched keypoints via slack nodes.
+- `v3_unary_only`: QUBO with unary affinity and at-most-one constraints ($w_{pair} = 0.0$).
+- `sa_v3`: Full QUBO v3 with signed pairwise geometric compatibility ($w_{pair} = 1.0$).
 
 **Default candidate filter (MNN + Lowe ratio test):**
 
-| Condition | h_bare P/R/F1 (%) | h_tau P/R/F1 (%) | h_scalemask P/R/F1 (%) | v3_unary P/R/F1 (%) | sa_v3 P/R/F1 (%) |
-|:---|:---:|:---:|:---:|:---:|:---:|
-| `easy` | 94.4/17.3/28.6 | 93.3/13.4/22.9 | 95.2/17.3/28.6 | 85.5/18.2/29.3 | 97.8/18.2/**29.9** |
-| `noise_10` | 90.3/8.6/15.5 | 89.1/6.7/12.3 | 90.9/8.5/15.4 | 73.6/8.9/15.7 | 92.2/8.9/**16.0** |
-| `noise_25` | 62.1/0.8/1.6 | 54.8/0.6/1.2 | 64.6/0.8/1.6 | 28.4/0.9/**1.7** | 72.8/0.9/**1.7** |
-| `illumination` | 88.7/11.7/20.4 | 87.7/8.7/15.5 | 90.0/11.7/20.3 | 69.8/12.3/20.6 | 92.6/12.3/**21.3** |
-| `partial_overlap` | 92.3/18.8/30.2 | 91.1/15.7/25.9 | 92.3/18.8/30.2 | 73.7/19.9/30.2 | 97.8/19.9/**32.0** |
-| `rotation_45` | 88.3/8.8/15.6 | 87.3/8.5/15.2 | 90.2/8.8/15.6 | 84.2/19.4/30.7 | 97.7/19.4/**31.3** |
-| `rotation_90` | 94.0/6.8/12.5 | 93.0/6.9/12.7 | 94.0/6.8/12.5 | 94.6/27.8/41.6 | 99.2/27.8/**41.9** |
-| `scale_0.5` | 69.5/3.3/6.2 | 70.6/2.6/5.0 | 69.8/3.3/6.2 | 36.2/3.5/6.3 | 84.4/3.5/**6.6** |
-| `scale_2.0` | 88.1/20.0/31.0 | 82.9/14.6/23.6 | 89.2/20.0/31.2 | 71.2/22.0/32.2 | 95.9/21.8/**33.9** |
-| `repeated_structure` | 33.7/1.9/3.6 | 36.3/2.1/4.0 | 33.7/1.9/3.6 | 25.4/3.2/**5.7** | 66.5/3.0/5.6 |
-| `combined` | 39.6/0.9/1.8 | 27.8/0.7/1.4 | 38.1/0.9/1.7 | 21.4/1.7/**3.0** | 48.9/1.4/2.7 |
-| `real_texture_synthetic_warp` | 91.7/1.4/2.7 | 91.5/1.3/2.5 | 92.4/1.4/2.7 | 82.2/1.4/2.7 | 96.6/1.4/**2.7** |
+| Condition | hungarian_dense P/R/F1 (fail) | hungarian_candidates P/R/F1 (fail) | maxweight_matching P/R/F1 (fail) | v3_unary_only P/R/F1 (fail) | sa_v3 P/R/F1 (fail) |
+|---|:---:|:---:|:---:|:---:|:---:|
+| `easy` | 94.4/17.3/28.6 (0) | 80.1/18.2/29.0 (0) | 85.5/18.2/29.3 (0) | 85.5/18.2/29.3 (0) | 97.8/18.2/29.9 (0) |
+| `noise_10` | 90.3/8.6/15.5 (0) | 68.8/8.9/15.5 (0) | 73.6/8.9/15.7 (0) | 73.6/8.9/15.7 (0) | 92.2/8.9/16.0 (0) |
+| `noise_25` | 62.1/0.8/1.6 (28) | 24.1/0.9/1.7 (28) | 28.4/0.9/1.7 (28) | 28.4/0.9/1.7 (28) | 72.8/0.9/1.7 (28) |
+| `illumination` | 88.7/11.7/20.4 (4) | 60.3/12.3/20.1 (3) | 69.8/12.3/20.6 (3) | 69.8/12.3/20.6 (3) | 92.6/12.3/21.3 (3) |
+| `partial_overlap` | 92.3/18.8/30.2 (0) | 68.3/19.9/29.7 (0) | 73.7/19.9/30.2 (0) | 73.7/19.9/30.2 (0) | 97.8/19.9/32.0 (0) |
+| `rotation_45` | 88.3/8.8/15.6 (4) | 81.0/19.5/30.5 (0) | 84.2/19.4/30.7 (0) | 84.2/19.4/30.7 (0) | 97.7/19.4/31.3 (0) |
+| `rotation_90` | 94.0/6.8/12.5 (3) | 92.6/27.8/41.5 (0) | 94.6/27.8/41.6 (0) | 94.6/27.8/41.6 (0) | 99.2/27.8/41.9 (0) |
+| `scale_0.5` | 69.5/3.3/6.2 (20) | 33.9/3.5/6.3 (16) | 36.2/3.5/6.3 (16) | 36.2/3.5/6.3 (16) | 84.4/3.5/6.6 (16) |
+| `scale_2.0` | 88.1/20.0/31.0 (8) | 62.7/21.7/30.9 (7) | 71.0/21.7/32.0 (7) | 71.2/22.0/32.2 (7) | 95.9/21.8/33.9 (7) |
+| `repeated_structure` | 33.7/1.9/3.6 (23) | 25.4/3.2/5.7 (18) | 25.4/3.2/5.7 (18) | 25.4/3.2/5.7 (18) | 66.5/3.0/5.6 (18) |
+| `combined` | 39.6/0.9/1.8 (29) | 17.3/1.7/3.0 (26) | 21.4/1.7/3.0 (26) | 21.4/1.7/3.0 (26) | 48.9/1.4/2.7 (26) |
+| `real_texture_synthetic_warp` | 91.7/1.4/2.7 (0) | 77.0/1.4/2.7 (0) | 82.2/1.4/2.7 (0) | 82.2/1.4/2.7 (0) | 96.6/1.4/2.7 (0) |
+
+**High-ambiguity candidate filter (`candidate_filter="mnn_only"`):**
+
+| Condition | hungarian_dense P/R/F1 (fail) | hungarian_candidates P/R/F1 (fail) | maxweight_matching P/R/F1 (fail) | v3_unary_only P/R/F1 (fail) | sa_v3 P/R/F1 (fail) |
+|---|:---:|:---:|:---:|:---:|:---:|
+| `easy` | 92.3/17.6/28.8 (0) | 69.9/18.6/28.7 (0) | 78.0/18.6/29.4 (0) | 78.0/18.6/29.4 (0) | 96.1/18.6/30.3 (0) |
+| `noise_10` | 84.1/8.8/15.7 (0) | 52.1/9.2/15.4 (0) | 59.6/9.2/15.7 (0) | 59.6/9.2/15.7 (0) | 89.1/9.1/16.3 (0) |
+| `noise_25` | 44.5/0.8/1.6 (28) | 11.8/0.9/1.7 (26) | 14.5/0.9/1.7 (26) | 14.5/0.9/1.7 (26) | 58.8/0.9/1.7 (26) |
+| `illumination` | 83.3/12.4/21.3 (3) | 46.4/13.3/20.3 (2) | 59.8/13.2/21.3 (2) | 59.8/13.2/21.3 (2) | 90.2/13.2/22.6 (2) |
+| `partial_overlap` | 83.9/19.2/30.3 (0) | 50.3/20.3/28.1 (0) | 58.3/20.3/29.3 (0) | 58.3/20.3/29.3 (0) | 96.9/20.3/32.6 (0) |
+| `rotation_45` | 83.7/8.9/15.7 (4) | 72.1/20.0/30.5 (0) | 77.1/20.0/30.9 (0) | 77.1/20.0/30.9 (0) | 97.1/19.9/31.9 (0) |
+| `rotation_90` | 89.6/6.8/12.5 (3) | 88.0/28.1/41.4 (0) | 91.3/28.1/41.7 (0) | 91.3/28.1/41.7 (0) | 98.8/28.0/42.2 (0) |
+| `scale_0.5` | 61.7/3.5/6.5 (18) | 22.4/3.8/6.4 (14) | 27.2/3.8/6.5 (14) | 27.2/3.8/6.5 (14) | 85.2/3.7/7.0 (14) |
+| `scale_2.0` | 84.3/20.2/31.3 (8) | 49.9/22.5/30.1 (6) | 63.7/22.5/32.5 (6) | 63.7/22.5/32.5 (6) | 97.4/22.3/34.7 (6) |
+| `repeated_structure` | 31.9/2.4/4.5 (20) | 23.9/4.3/7.3 (11) | 23.9/4.3/7.3 (11) | 23.9/4.3/7.3 (11) | 69.6/4.2/7.8 (12) |
+| `combined` | 31.1/1.1/2.1 (28) | 11.1/2.0/3.3 (25) | 16.4/2.0/3.5 (25) | 16.4/2.0/3.5 (25) | 47.2/1.6/3.1 (25) |
+| `real_texture_synthetic_warp` | 84.5/1.4/2.7 (0) | 57.5/1.4/2.7 (0) | 66.4/1.4/2.8 (0) | 66.4/1.4/2.8 (0) | 92.4/1.4/2.8 (0) |
 
 > [!IMPORTANT]
 > **Attribution of the hungarian-vs-v3 gap:**
 > - **Scale mask:** `h_bare` vs `h_scalemask` differ by ≤0.2% F1 on every condition. **The scale mask explains essentially none of the gap.**
-> - **Dense assignment vs. candidate graph (Item 1 finding):** `HungarianSolver.solve` executes linear assignment on the unconstrained dense $(N_s, N_r)$ matrix without masking non-candidate entries. Spurious keypoint pairings with high raw cosine similarity (which failed MNN/ratio filtering) steal keypoints from valid candidate pairs in `pairs`. Furthermore, standard Hungarian (`scipy.optimize.linear_sum_assignment`) is **cardinality-first** (forces $\min(N_s, N_r)$ total assignments) without dummy slack nodes, so setting sub-threshold costs to $1e6$ cannot drop pairs.
-> - **Weight-first equivalence:** In contrast, `solve_maxweight_matching` is **weight-first** and embeds candidates into an augmented $(N_s+N_r) \times (N_r+N_s)$ matrix with dummy slack nodes at cost 0, operating strictly on the candidate graph. When formulated with candidate profit $w_k = a_k - \tau$, `maxweight_matching` matches unary-only QUBO (`v3_unary_only`) on **99.72% of test instances (359 of 360 seeds)**. The gain over plain Hungarian comes from restricting optimization to the candidate graph and allowing non-positive candidates to remain unmatched via slack nodes.
+> - **Decoy theft vs. candidate masking (Item 1 finding):** The old `hungarian` baseline (`hungarian_dense`) solved linear sum assignment on the unconstrained dense $(N_s, N_r)$ matrix. Non-candidate pairs with moderate cosine similarity stole keypoints from genuine candidate pairs, and were subsequently discarded when decoding through the candidate index list. Restricting Hungarian strictly to the candidate set (`hungarian_candidates`) eliminates decoy theft and closes:
+>   - $+14.9\%$ F1 on `rotation_45` (15.6% $\to$ 30.5%, recovering 95.5% of the old 15.7% gap)
+>   - $+29.0\%$ F1 on `rotation_90` (12.5% $\to$ 41.5%, recovering 98.6% of the old 29.4% gap)
+>   - $+2.1\%$ F1 on `repeated_structure` (3.6% $\to$ 5.7%, recovering 100% of the old 2.0% gap)
+> - **Cardinality-first vs. weight-first:** Standard Hungarian (`linear_sum_assignment`) forces $\min(N_s, N_r)$ total assignments (cardinality-first), so setting costs to $1e9$ still forces matching low-profit edges when candidate degree is small. In contrast, `maxweight_matching` embeds candidates with profit $w_k = a_k - \tau$ into an augmented matrix with zero-cost slack nodes (weight-first), allowing sub-threshold edges to remain unmatched. This accounts for $0.0\%$ to $1.0\%$ F1 (e.g. $+1.0\%$ on `scale_2.0`, $+0.5\%$ on `illumination` and `partial_overlap`).
+> - **Unary-only QUBO equivalence:** `maxweight_matching` matches `v3_unary_only` on **99.72% of test instances (359 of 360 seeds)**.
 
 ---
 
@@ -205,13 +232,48 @@ When Lowe's ratio test is removed, multiple candidate matches per keypoint are p
 **Recall behavior:** Nearly identical, never higher; pairwise terms reduced recall on 9/30 seeds in `combined/mnn_only` (equal on 21/30; never rose). Paired $\Delta F_1 = -0.42\%$ [95% CI: $-0.88\%, -0.04\%$].
 
 > [!IMPORTANT]
-> **Precision↑ + Recall↓ + F1↓ in combined/mnn_only mechanism:**
-> - `sa_v3` prunes all but 2–6 candidates per seed. On 9 of 30 seeds, at least one pruned candidate was a true match (recall drops from 2.0% mean to 1.6% mean).
-> - On those seeds, `sa_v3` achieves higher precision on a smaller set (N=2–6), but the loss of true inliers causes F1 to fall.
-> - **Empirical mechanism demonstrated across the 9 seeds:**
->   - *Isolated true candidates (Seeds 210, 214, 215):* Exactly 1 true candidate exists in the candidate set. It lacks a mutually reinforcing true partner and is suppressed by competing false clusters and negative cross-terms.
->   - *Broken geometric consistency under compound distortion (Seeds 200, 209, 229):* True candidates actively penalize each other because non-affine perspective distortion and extreme photometric degradation violate the similarity assumption (e.g. Seed 200 has 2/3 of true candidate pairs with positive energy penalties $C_{kl} < 0$; on Seed 229, the two true candidates penalize each other with $+0.2076$).
->   - *Annealing competition (Seeds 201, 207, 217):* True candidates receive weak mutual reward ($-0.026$ to $-0.171$) but are overwhelmed by larger false candidate cliques under MNN-only ambiguity.
+> **Precision↑ + Recall↓ + F1↓ Mechanism in `combined / mnn_only`:**
+> 
+> **1. Generator Code & Warp Geometry (`quantum/benchmark.py` L247–273):**
+> ```python
+> elif condition == "combined":
+>     noise_sigma = 15.0
+>     src_grad = True
+>     ref_grad = True
+>     ref_gamma = 1.3
+>     rot_deg = 45.0
+>     scale = 1.1
+>     tx = size * 0.25
+>     ty = -size * 0.15
+> 
+> cx, cy = size / 2.0, size / 2.0
+> theta = np.radians(rot_deg)
+> cos_t, sin_t = np.cos(theta), np.sin(theta)
+> H_true = np.array([
+>     [scale * cos_t, -scale * sin_t, cx + tx - scale * (cos_t * cx - sin_t * cy)],
+>     [scale * sin_t,  scale * cos_t, cy + ty - scale * (sin_t * cx + cos_t * cy)],
+>     [0.0,            0.0,           1.0],
+> ], dtype=np.float64)
+> ```
+> The warp $H_{true}$ is a **strict 2D similarity transform** ($s=1.1, \theta=45.0^\circ, t_x=+64.0\text{ px}, t_y=-38.4\text{ px}$) with **zero perspective component** (bottom row is identically `[0, 0, 1]`, and upper $2\times 2$ is scaled rotation). Prior claims that perspective distortion violates similarity invariants were factually incorrect.
+> 
+> **2. Measured $C_{kl}$ for True Candidate Pairs on the 9 Recall-Loss Seeds:**
+> Evaluated for all true candidate pairs ($< 3.0\text{ px}$ ground-truth reprojection error) across the 9 seeds where recall dropped (Seeds 200, 201, 207, 209, 210, 214, 215, 217, 229):
+> - **(ii) Ground-truth-exact values:** $C_{kl}^{GT} = \mathbf{+1.0000}$ identically on 100% of true candidate pairs ($\text{ratio\_err} = 0.0000$, $\text{angle\_err} = 0.0000$).
+> - **(i) Detected keypoint values:** $C_{kl}$ is severely degraded or negative:
+>   - *Seed 200:* Pair (1,9) has $C_{kl} = +0.9732$, but Pair (1,10) has $C_{kl} = -0.0513$ ($\text{ratio\_err} = 0.215$) and Pair (9,10) has $C_{kl} = \mathbf{-0.9997}$ ($\text{angle\_err} = 0.961 \approx 173^\circ$ SIFT orientation flip).
+>   - *Seed 201:* Pair (2,8) has $C_{kl} = +0.1112$ ($\text{ratio\_err} = 0.191$).
+>   - *Seed 207:* Pairs (0,4) and (0,5) have $C_{kl} \in [+0.78, +0.91]$, but Pair (4,5) has $C_{kl} = \mathbf{-0.9995}$ ($\text{angle\_err} = 0.961 \approx 173^\circ$).
+>   - *Seed 209:* Candidates 1–6 mutually reinforce ($C_{kl} \in [+0.68, +0.99]$), but Candidate 14 has scale/position error ($\text{ratio\_err} \approx 0.22$), producing negative compatibility $C_{kl} \in [-0.03, -0.13]$ against all others, leading to its exclusion.
+>   - *Seed 217:* Pair (2,8) has $C_{kl} = +0.6604$, but is excluded because other candidate combinations yield lower total energy under the global objective.
+>   - *Seed 229:* The two true candidates have $C_{kl} = \mathbf{-0.9737}$ ($\text{angle\_err} = 0.694 \approx 125^\circ$ orientation error), actively penalizing each other.
+> - **Isolated candidates (Seeds 210, 214, 215):** Exactly 1 true candidate exists in the candidate set, so no pairwise reinforcement between true matches is possible ($M_{true}=1$).
+> - **Root Cause:** Because (ii) is identically $+1.0000$ while (i) is degraded or negative, the cause of pairwise true-candidate penalization is **keypoint estimation noise** (specifically: SIFT orientation errors of $\sim 125^\circ$–$173^\circ$ and scale/position ratio errors $\approx 0.20$ induced by Gaussian noise $\sigma=15$, illumination gradients, and $\gamma=1.3$), **not** perspective distortion.
+> 
+> **3. Objective Function Excludes Candidates (Not Annealing Failure):**
+> Across all 360/360 test instances, Simulated Annealing reaches the exact global optimum verified against branch-and-bound ($M \le 22$) and max-weight bipartite matching (99.72%). The loss of true candidates is **not** stochastic "annealing competition" or sampling failure; rather, the QUBO objective function itself, when parameterized with noisy detected keypoints, assigns strictly lower energy to configurations that exclude those true candidates.
+> 
+> *(All interpretations beyond the directly measured metrics above are hypotheses.)*
 
 ---
 
@@ -221,7 +283,24 @@ Both methods were evaluated on **the same 30 seeds (200–229)** across all 12 c
 
 - **Recall denominator:** Evaluated against `n_possible`, defined as the total count of detectable keypoints in the source image whose ground-truth projection $H_{true} \tilde{p}_{src}$ falls within the reference image boundary ($0 \le x < 256$, $0 \le y < 256$). Both methods share the exact same ground-truth correspondence denominator.
 - **Inlier criterion:** A predicted match $(p_{src}, p_{ref})$ is counted as a true inlier if $\|H_{true} \tilde{p}_{src} - p_{ref}\|_2 < 3.0$ px. Failures are runs with $< 4$ inliers.
-- **Budget limitation:** `sa_v3` is capped at $N_{kp} = 50$ ANMS keypoints, bounding its maximum achievable recall to $50 / n_{possible}$ (typically $\le 20\%–35\%$). Uncapped SIFT detects 200–800 keypoints, allowing high recall (40%–85%) and robust homography fits.
+- **Budget limitation & recall ceiling:** `sa_v3` is capped at $N_{kp} = 50$ ANMS keypoints, bounding its maximum achievable recall to $\min(50, n_{possible}) / n_{possible}$ (typically $\le 21\%–59\%$, and only $5.7\%$ on real textures). Uncapped SIFT detects 200–800 keypoints, allowing high recall (40%–85%) and robust homography fits.
+
+#### Benchmark Recall Ceiling Imposed by the 50-Keypoint Cap (Seeds 200–229)
+
+| Condition | $n_{possible}$ Mean | $n_{possible}$ Range [Min, Max] | 50-Keypoint Recall Ceiling Mean | Recall Ceiling Range [Min, Max] |
+|---|:---:|:---:|:---:|:---:|
+| `easy` | 95.0 | [51, 188] | 59.2% | [26.6%, 98.0%] |
+| `noise_10` | 123.9 | [71, 212] | 43.9% | [23.6%, 70.4%] |
+| `noise_25` | 241.5 | [190, 338] | 21.3% | [14.8%, 26.3%] |
+| `illumination` | 57.1 | [20, 88] | 85.4% | [56.8%, 100.0%] |
+| `partial_overlap` | 55.7 | [26, 111] | 85.7% | [45.0%, 100.0%] |
+| `rotation_45` | 97.7 | [54, 212] | 58.5% | [23.6%, 92.6%] |
+| `rotation_90` | 111.0 | [61, 239] | 51.3% | [20.9%, 82.0%] |
+| `scale_0.5` | 111.0 | [61, 239] | 51.3% | [20.9%, 82.0%] |
+| `scale_2.0` | 31.4 | [10, 56] | 99.1% | [89.3%, 100.0%] |
+| `repeated_structure` | 106.3 | [81, 123] | 47.5% | [40.7%, 61.7%] |
+| `combined` | 105.6 | [65, 179] | 50.7% | [27.9%, 76.9%] |
+| `real_texture_synthetic_warp` | 890.2 | [663, 1092] | 5.7% | [4.6%, 7.5%] |
 
 | Condition | SIFT Inl | SIFT Prec (%) | SIFT MedErr (px) | SIFT Fails | sa_v3 Inl | sa_v3 Prec (%) | sa_v3 MedErr (px) | sa_v3 Fails | SIFT F1 (%) | sa_v3 F1 (%) | Paired $\Delta F_1$ (%) [95% CI] |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
@@ -294,10 +373,13 @@ All conditions except `real_texture_synthetic_warp` use **fully synthetic 256×2
 ## Direct Findings on the Core Research Questions
 
 ### 1. Does the QUBO formulation beat classical methods on any condition tested?
-- **Against Hungarian / Linear Sum Assignment:**
-  - Plain Hungarian (`HungarianSolver.solve`) runs on the unconstrained dense $(N_s, N_r)$ matrix without restricting to candidate edges, allowing spurious non-candidate pairs with high raw cosine similarity (which failed MNN/ratio filtering) to steal keypoints from valid candidate pairs. Furthermore, standard Hungarian (`linear_sum_assignment`) is **cardinality-first** (forces $\min(N_s, N_r)$ matches) without dummy slack nodes, so penalizing sub-threshold entries to $1e6$ cannot drop pairs.
-  - When formulated as maximum-weight bipartite matching strictly on the candidate graph with profit $w_k = a_k - \tau$ and dummy slack nodes (`maxweight_matching`), it is **weight-first** and matches unary-only QUBO (`v3_unary_only`) on **99.72% of test instances (359 of 360 seeds)**. The gain over plain Hungarian comes from restricting optimization to candidate edges and permitting unmatched keypoints via slack nodes, not from QUBO optimization.
-  - Adding signed pairwise geometric consistency terms (`sa_v3`) improves precision over unary-only assignment by pruning geometrically inconsistent decoys. Measured precision gains per condition:
+- **Headline Comparison: `sa_v3` vs. `maxweight_matching` (= `v3_unary_only`):**
+  - The proper headline comparison for QUBO geometric optimization is `sa_v3` against maximum-weight bipartite matching on the candidate graph (`maxweight_matching`, which is mathematically and empirically equivalent to `v3_unary_only` on 99.72% of instances).
+  - **Paired $\Delta F_1$ Range across conditions:**
+    - Under the default filter (MNN + Lowe ratio test), paired $\Delta F_1 = F_1(\text{sa\_v3}) - F_1(\text{maxweight\_matching})$ ranges from **$-0.31\%$ to $+1.77\%$** (mean $+0.56\%$). 10 of 12 conditions show statistically significant $\Delta F_1 > 0$, though for `noise_25` (+0.03% F1) and `real_texture_synthetic_warp` (+0.01% F1) the effect size is practically negligible, while `repeated_structure` ($-0.03\%$ [$-0.61\%, +0.42\%$]) and `combined` ($-0.31\%$ [$-0.76\%, +0.04\%$]) cross zero.
+    - Under the high-ambiguity filter (`mnn_only`), paired $\Delta F_1$ ranges from **$-0.42\%$ to $+3.29\%$**.
+  - **The One Significant Loss:** On `combined` under `mnn_only`, adding pairwise geometric terms causes a **statistically significant loss of 0.42 F1 points** ($\Delta F_1 = -0.42\%$ [$-0.88\%, -0.04\%$] *). SIFT orientation estimation flips ($\sim 125^\circ$–$173^\circ$) and scale/position noise cause true correspondences to penalize each other ($C_{kl} < 0$), dropping recall from 2.0% to 1.6%.
+  - **Precision gains from pairwise pruning:** Adding signed pairwise geometric terms improves precision by pruning geometrically inconsistent decoys:
     - `noise_25`: 28.4% $\to$ 72.8%
     - `scale_0.5`: 36.2% $\to$ 84.4%
     - `repeated_structure`: 25.4% $\to$ 66.5%
@@ -310,10 +392,10 @@ All conditions except `real_texture_synthetic_warp` use **fully synthetic 256×2
     - `rotation_90`: 94.6% $\to$ 99.2%
     - `noise_10`: 73.6% $\to$ 92.2%
     - `real_texture_synthetic_warp`: 82.2% $\to$ 96.6%
-  - **Recall behavior:** Nearly identical, never higher; pairwise terms reduced recall on 9/30 seeds in `combined/mnn_only` (2.0% $\to$ 1.6% mean recall, resulting in a net F1 loss) because non-affine perspective/illumination distortions violate similarity invariants and cause true correspondences to penalize each other. Under the default filter, recall is identical across almost all seeds because the candidate set has few competing decoys. Pairwise terms only prune candidates; they never recover new inliers.
-  - **Statistical significance counts:**
-    - Under the default filter (MNN + ratio), 10 of 12 conditions show statistically significant $\Delta F_1 > 0$ (95% bootstrap CI strictly positive), but for `noise_25` (+0.03% F1 points, CI: [+0.02, +0.04]) and `real_texture_synthetic_warp` (+0.01% F1 points, CI: [+0.005, +0.008]) the effect size is practically negligible.
-    - Under the high-ambiguity filter (`mnn_only`), `combined` suffers a **statistically significant LOSS of 0.42 F1 points** ($-0.0042$, 95% CI: $[-0.0088, -0.0004]$) because compound distortion causes pairwise geometric penalties to prune true inliers.
+  - **Recall behavior:** Pairwise terms only prune candidates; they never recover new inliers. Under the default filter, recall is identical across almost all seeds. Under compound distortion and ambiguity (`combined / mnn_only`), pairwise penalties prune genuine correspondences on 9/30 seeds, resulting in the net F1 loss noted above.
+- **Against Hungarian Baselines (`hungarian_dense` and `hungarian_candidates`):**
+  - The old baseline `hungarian_dense` solved bipartite matching on the unconstrained dense $(N_s, N_r)$ matrix, allowing spurious non-candidate pairs to steal keypoints before being discarded at decoding. This created an artificial gap on rotation conditions (+14.9% on `rotation_45`, +29.0% on `rotation_90`).
+  - Restricting Hungarian to candidate edges (`hungarian_candidates`) eliminates decoy theft and recovers >95% of that gap. The remaining small gap ($0.0\%–1.0\%$ F1) is purely cardinality-first (forced $\min(N_s, N_r)$ assignments) vs. weight-first (allowing unmatched nodes via slack nodes). Unary-only QUBO (`v3_unary_only`) is equivalent to `maxweight_matching` (359/360 identical solutions).
 - **Against continuous RANSAC:**
   - Filtering candidate matches with `sa_v3` prior to RANSAC provides a modest but statistically significant $\Delta F_1$ gain of $+0.53\%$ to $+3.03\%$ over raw candidate RANSAC on 100 fresh unseen seeds (Seeds 300–399).
   - However, **absolute F1 in these low-inlier conditions remains low (1.9%–8.4% except `scale_2.0` at 32.7%)**, and **failure counts remain high** (51/100 on `scale_0.5`, 57/100 on `repeated_structure`, 86/100 on `noise_25`, 92/100 on `combined`).

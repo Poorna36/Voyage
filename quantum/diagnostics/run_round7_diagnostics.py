@@ -32,7 +32,13 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from quantum.benchmark import ALL_CONDITIONS, eval_matches_comprehensive, make_benchmark_pair
-from quantum.classical_baseline import ClassicalSimulatedAnnealer, HungarianSolver, sift_ransac_baseline
+from quantum.classical_baseline import (
+    ClassicalSimulatedAnnealer,
+    HungarianSolver,
+    MaxWeightMatchingSolver,
+    solve_maxweight_matching,
+    sift_ransac_baseline,
+)
 from quantum.matcher_qubo import QUBOMatcher
 from quantum.qubo_builder import QUBOBuilder
 
@@ -76,21 +82,23 @@ annealer = ClassicalSimulatedAnnealer(n_sweeps=250, n_reads=3, seed=42)
 
 def run_task1_decoder_analysis():
     """
-    Run 5 methods on seeds 200-229, both candidate filters.
+    Run baseline fix & decoder analysis across seeds 200-229, both candidate filters.
     Methods:
-      (A) hungarian_bare      : HungarianSolver(conf=0.20), decoded via get_pts (no scale mask, no threshold)
-      (B) hungarian_tau       : HungarianSolver(conf=TAU, restrict=True), decoded via get_pts (no scale mask)
-      (C) hungarian_scalemask : Same as hungarian_bare solution, but run through _solution_to_matches (WITH scale mask)
-      (D) v3_unary_only       : QUBO unary+penalty, decoded via get_pts (no scale mask)
-      (E) sa_v3               : Full QUBO v3, decoded via get_pts (no scale mask)
-    All five use the same candidate pairs list from QUBOBuilder.
+      (1) hungarian_dense     : HungarianSolver(conf=0.20, restrict_to_candidates=False), bare decoder
+      (2) hungarian_candidates: HungarianSolver(conf=0.20, restrict_to_candidates=True), bare decoder
+      (3) maxweight_matching  : Maximum-weight bipartite matching on candidate edges (w_k = a_k - tau)
+      (4) v3_unary_only       : QUBO unary+penalty, bare decoder
+      (5) sa_v3               : Full QUBO v3, bare decoder
+      (6) hungarian_tau       : HungarianSolver(conf=TAU, restrict_below_threshold=True, restrict_to_candidates=False), bare decoder
+      (7) hungarian_scalemask : hungarian_dense + scale-masked decoder
     """
     print("\n" + "="*80)
-    print("TASK 1: Decoder Analysis - Hungarian vs v3 with/without scale mask")
+    print("TASK 1: Baseline Fix & Decoder Analysis (Seeds 200–229)")
     print("="*80)
 
-    h_bare = HungarianSolver(confidence_threshold=0.20, restrict_below_threshold=False)
-    h_tau  = HungarianSolver(confidence_threshold=TAU,  restrict_below_threshold=True)
+    h_dense = HungarianSolver(confidence_threshold=0.20, restrict_below_threshold=False, restrict_to_candidates=False)
+    h_cand  = HungarianSolver(confidence_threshold=0.20, restrict_below_threshold=False, restrict_to_candidates=True)
+    h_tau   = HungarianSolver(confidence_threshold=TAU,  restrict_below_threshold=True,  restrict_to_candidates=False)
 
     # Load a QUBOMatcher for scale mask reuse
     qubo_matcher = QUBOMatcher({
@@ -103,13 +111,22 @@ def run_task1_decoder_analysis():
     })
 
     results = {}
+    methods_to_run = [
+        "hungarian_dense",
+        "hungarian_candidates",
+        "maxweight_matching",
+        "v3_unary_only",
+        "sa_v3",
+        "hungarian_tau",
+        "hungarian_scalemask",
+    ]
 
     for mode in ["default", "mnn_only"]:
         print(f"\n--- Candidate Filter: {mode} ---")
         mode_results = {}
 
         for cond in ALL_CONDITIONS:
-            per_seed = {m: [] for m in ["hungarian_bare", "hungarian_tau", "hungarian_scalemask", "v3_unary_only", "sa_v3"]}
+            per_seed = {m: [] for m in methods_to_run}
 
             matcher = QUBOMatcher({
                 "formulation_version": "v3",
@@ -130,7 +147,10 @@ def run_task1_decoder_analysis():
                 kp_s, kp_r, d_s, d_r = matcher._extract_keypoints(src, ref, None, None)
                 if len(kp_s) < 2 or len(kp_r) < 2:
                     for m in per_seed:
-                        per_seed[m].append({"precision": 0.0, "recall": 0.0, "f1": 0.0, "n_matches": 0})
+                        per_seed[m].append({
+                            "precision": 0.0, "recall": 0.0, "f1": 0.0,
+                            "n_matches": 0, "inliers": 0, "is_failure": True,
+                        })
                     continue
 
                 s_xy = np.array([k.pt for k in kp_s], dtype=np.float32)
@@ -150,7 +170,6 @@ def run_task1_decoder_analysis():
                 pairs     = q_full["pairs"]
 
                 def get_pts_bare(solution):
-                    """Decode without scale mask - as done in run_attribution.py/run_benchmark_test_seeds.py"""
                     sel = np.where(solution == 1)[0]
                     if len(sel) == 0:
                         return np.empty((0, 2), dtype=np.float32), np.empty((0, 2), dtype=np.float32)
@@ -160,7 +179,6 @@ def run_task1_decoder_analysis():
                     return s_pts, r_pts
 
                 def get_pts_scalemask(solution):
-                    """Decode with scale mask - as done in QUBOMatcher._solution_to_matches"""
                     matched = matcher._solution_to_matches(
                         solution, pairs, s_xy, r_xy, unary_mat,
                         s_scales, r_scales, s_angles, r_angles, gsd_ratio
@@ -170,28 +188,47 @@ def run_task1_decoder_analysis():
                 def evaluate(s_pts, r_pts):
                     ev = eval_matches_comprehensive(s_pts, r_pts, H_true, n_possible=n_possible)
                     p, r = ev["precision"], ev["recall"]
-                    return {"precision": p, "recall": r, "f1": compute_f1(p, r), "n_matches": len(s_pts)}
+                    inl = int(ev["inliers"])
+                    return {
+                        "precision": p,
+                        "recall": r,
+                        "f1": compute_f1(p, r),
+                        "n_matches": len(s_pts),
+                        "inliers": inl,
+                        "is_failure": inl < 4,
+                    }
 
-                # (A) hungarian_bare: HungarianSolver(0.20) + bare decoder
-                res_h = h_bare.solve(unary_mat, pairs, s_xy, r_xy)
-                s_h, r_h = get_pts_bare(res_h["solution"])
-                per_seed["hungarian_bare"].append(evaluate(s_h, r_h))
+                # (1) hungarian_dense
+                res_hd = h_dense.solve(unary_mat, pairs, s_xy, r_xy)
+                s_hd, r_hd = get_pts_bare(res_hd["solution"])
+                per_seed["hungarian_dense"].append(evaluate(s_hd, r_hd))
 
-                # (B) hungarian_tau: HungarianSolver(TAU, restrict=True) + bare decoder
+                # (2) hungarian_candidates
+                res_hc = h_cand.solve(unary_mat, pairs, s_xy, r_xy)
+                s_hc, r_hc = get_pts_bare(res_hc["solution"])
+                per_seed["hungarian_candidates"].append(evaluate(s_hc, r_hc))
+
+                # (3) maxweight_matching
+                affs = np.array([unary_mat[i, j] for i, j in pairs], dtype=np.float64) if len(pairs) > 0 else np.zeros(0)
+                sol_mw = solve_maxweight_matching(pairs, affs, TAU, len(kp_s), len(kp_r))
+                s_mw, r_mw = get_pts_bare(sol_mw)
+                per_seed["maxweight_matching"].append(evaluate(s_mw, r_mw))
+
+                # (4) hungarian_tau
                 res_ht = h_tau.solve(unary_mat, pairs, s_xy, r_xy)
                 s_ht, r_ht = get_pts_bare(res_ht["solution"])
                 per_seed["hungarian_tau"].append(evaluate(s_ht, r_ht))
 
-                # (C) hungarian_scalemask: HungarianSolver(0.20) + scale-masked decoder
-                s_hm, r_hm = get_pts_scalemask(res_h["solution"])
+                # (5) hungarian_scalemask
+                s_hm, r_hm = get_pts_scalemask(res_hd["solution"])
                 per_seed["hungarian_scalemask"].append(evaluate(s_hm, r_hm))
 
-                # (D) v3_unary_only: QUBO unary+penalty + bare decoder
+                # (6) v3_unary_only
                 sol_u = annealer.solve(q_unary["Q"])["solution"]
                 s_u, r_u = get_pts_bare(sol_u)
                 per_seed["v3_unary_only"].append(evaluate(s_u, r_u))
 
-                # (E) sa_v3: Full QUBO v3 + bare decoder
+                # (7) sa_v3
                 sol_f = annealer.solve(q_full["Q"])["solution"]
                 s_f, r_f = get_pts_bare(sol_f)
                 per_seed["sa_v3"].append(evaluate(s_f, r_f))
@@ -206,6 +243,9 @@ def run_task1_decoder_analysis():
                     "precision_mean": float(np.mean(precs)),
                     "recall_mean": float(np.mean(recs)),
                     "f1_mean": float(np.mean(f1s)),
+                    "matches_mean": float(np.mean([r["n_matches"] for r in runs])),
+                    "inliers_mean": float(np.mean([r["inliers"] for r in runs])),
+                    "failures": int(sum(1 for r in runs if r["is_failure"])),
                     "per_seed_f1": [float(x) for x in f1s],
                     "per_seed_precision": [float(x) for x in precs],
                     "per_seed_recall": [float(x) for x in recs],
@@ -213,13 +253,12 @@ def run_task1_decoder_analysis():
 
             mode_results[cond] = cond_results
 
-            # Print condensed table row
             print(f"  {cond:22s} | "
-                  f"h_bare P={cond_results['hungarian_bare']['precision_mean']*100:5.1f}% R={cond_results['hungarian_bare']['recall_mean']*100:5.1f}% F1={cond_results['hungarian_bare']['f1_mean']*100:5.1f}% | "
-                  f"h_tau  P={cond_results['hungarian_tau']['precision_mean']*100:5.1f}% R={cond_results['hungarian_tau']['recall_mean']*100:5.1f}% F1={cond_results['hungarian_tau']['f1_mean']*100:5.1f}% | "
-                  f"h_mask P={cond_results['hungarian_scalemask']['precision_mean']*100:5.1f}% R={cond_results['hungarian_scalemask']['recall_mean']*100:5.1f}% F1={cond_results['hungarian_scalemask']['f1_mean']*100:5.1f}% | "
-                  f"unary  P={cond_results['v3_unary_only']['precision_mean']*100:5.1f}% R={cond_results['v3_unary_only']['recall_mean']*100:5.1f}% F1={cond_results['v3_unary_only']['f1_mean']*100:5.1f}% | "
-                  f"sa_v3  P={cond_results['sa_v3']['precision_mean']*100:5.1f}% R={cond_results['sa_v3']['recall_mean']*100:5.1f}% F1={cond_results['sa_v3']['f1_mean']*100:5.1f}%")
+                  f"h_dense F1={cond_results['hungarian_dense']['f1_mean']*100:5.1f}% (fail {cond_results['hungarian_dense']['failures']:2d}) | "
+                  f"h_cand F1={cond_results['hungarian_candidates']['f1_mean']*100:5.1f}% (fail {cond_results['hungarian_candidates']['failures']:2d}) | "
+                  f"mw F1={cond_results['maxweight_matching']['f1_mean']*100:5.1f}% (fail {cond_results['maxweight_matching']['failures']:2d}) | "
+                  f"unary F1={cond_results['v3_unary_only']['f1_mean']*100:5.1f}% (fail {cond_results['v3_unary_only']['failures']:2d}) | "
+                  f"sa_v3 F1={cond_results['sa_v3']['f1_mean']*100:5.1f}% (fail {cond_results['sa_v3']['failures']:2d})")
 
         results[mode] = mode_results
 

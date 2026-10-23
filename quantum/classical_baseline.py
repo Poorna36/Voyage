@@ -41,9 +41,15 @@ class HungarianSolver:
         Minimum unary affinity for a match to be accepted post-assignment.
     """
 
-    def __init__(self, confidence_threshold: float = 0.20, restrict_below_threshold: bool = False) -> None:
+    def __init__(
+        self,
+        confidence_threshold: float = 0.20,
+        restrict_below_threshold: bool = False,
+        restrict_to_candidates: bool = False,
+    ) -> None:
         self.conf_thresh = float(confidence_threshold)
         self.restrict_below_threshold = bool(restrict_below_threshold)
+        self.restrict_to_candidates = bool(restrict_to_candidates)
 
     def solve(
         self,
@@ -74,7 +80,7 @@ class HungarianSolver:
             'energy'            : float — full QUBO energy x^T Q x (if Q provided) or negative affinity
             'linear_cost_energy': float — negative total affinity
             'runtime_s'         : float
-            'solver'            : 'hungarian'
+            'solver'            : 'hungarian_candidates' or 'hungarian_dense'
         """
         t0 = time.time()
         N_s, N_r = unary.shape
@@ -84,8 +90,15 @@ class HungarianSolver:
 
         # Cost matrix = negative unary (minimising cost = maximising affinity)
         cost = -unary.copy()
+        cand_mask = np.zeros((N_s, N_r), dtype=bool)
+        if len(pairs) > 0:
+            cand_mask[pairs[:, 0], pairs[:, 1]] = True
+
+        if self.restrict_to_candidates:
+            cost[~cand_mask] = 1e9
+
         if self.restrict_below_threshold:
-            cost[unary < self.conf_thresh] = 1e6
+            cost[unary < self.conf_thresh] = 1e9
 
         # Run Hungarian algorithm
         row_ind, col_ind = self._hungarian(cost)
@@ -97,6 +110,8 @@ class HungarianSolver:
         accepted_pairs = set()
 
         for r, c in zip(row_ind, col_ind):
+            if self.restrict_to_candidates and not cand_mask[r, c]:
+                continue
             aff = unary[r, c]
             if aff >= self.conf_thresh:
                 matched_src_xy.append(src_xy[r])
@@ -117,9 +132,10 @@ class HungarianSolver:
             qubo_energy = linear_energy
 
         runtime = time.time() - t0
+        solver_name = "hungarian_candidates" if self.restrict_to_candidates else "hungarian_dense"
         log.debug(
-            "Hungarian: %d/%d matches accepted, linear_cost=%.4f, qubo_energy=%.4f, t=%.3fs",
-            len(matched_conf), len(row_ind), linear_energy, qubo_energy, runtime,
+            "Hungarian (%s): %d/%d matches accepted, linear_cost=%.4f, qubo_energy=%.4f, t=%.3fs",
+            solver_name, len(matched_conf), len(row_ind), linear_energy, qubo_energy, runtime,
         )
 
         out_src = np.array(matched_src_xy, dtype=np.float32) if matched_src_xy else np.empty((0, 2), dtype=np.float32)
@@ -134,7 +150,7 @@ class HungarianSolver:
             "energy": qubo_energy,
             "linear_cost_energy": linear_energy,
             "runtime_s": runtime,
-            "solver": "hungarian",
+            "solver": solver_name,
         }
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -232,8 +248,8 @@ class HungarianSolver:
         mask = (row_ind < orig_n) & (col_ind < orig_m)
         return row_ind[mask], col_ind[mask]
 
-    @staticmethod
-    def _empty_result(M: int, t0: float) -> Dict[str, Any]:
+    def _empty_result(self, M: int, t0: float) -> Dict[str, Any]:
+        solver_name = "hungarian_candidates" if self.restrict_to_candidates else "hungarian_dense"
         return {
             "solution": np.zeros(M, dtype=np.int32),
             "src_xy": np.empty((0, 2), dtype=np.float32),
@@ -241,7 +257,7 @@ class HungarianSolver:
             "confidence": np.empty(0, dtype=np.float32),
             "energy": 0.0,
             "runtime_s": time.time() - t0,
-            "solver": "hungarian",
+            "solver": solver_name,
         }
 
 
@@ -537,3 +553,95 @@ def sift_ransac_baseline(
         "solver": "sift_ransac",
         "n_matches": len(src_pts),
     }
+
+
+def solve_maxweight_matching(
+    pairs: np.ndarray,
+    affinities: np.ndarray,
+    tau: float,
+    N_s: int,
+    N_r: int,
+) -> np.ndarray:
+    """
+    Solves Maximum-Weight Bipartite Matching on candidate edges with profit w_k = a_k - tau.
+    Allows unmatched nodes by embedding into an augmented (N_s + N_r) x (N_r + N_s) cost matrix.
+    Edges with w_k <= 0 are left unmatched (zero cost).
+    """
+    profit = np.zeros((N_s, N_r), dtype=np.float64)
+    for k, (i, j) in enumerate(pairs):
+        p = float(affinities[k]) - tau
+        if p > 0:
+            profit[i, j] = max(profit[i, j], p)
+
+    # Augmented matrix:
+    # [ -profit   0 ]
+    # [    0      0 ]
+    C = np.zeros((N_s + N_r, N_r + N_s), dtype=np.float64)
+    C[:N_s, :N_r] = -profit
+    row_ind, col_ind = HungarianSolver._hungarian(C)
+
+    selected_pairs = set()
+    for r, c in zip(row_ind, col_ind):
+        if r < N_s and c < N_r and profit[r, c] > 0:
+            selected_pairs.add((int(r), int(c)))
+
+    sol = np.zeros(len(pairs), dtype=np.int32)
+    for k, (i, j) in enumerate(pairs):
+        if (int(i), int(j)) in selected_pairs and (float(affinities[k]) - tau) > 0:
+            sol[k] = 1
+    return sol
+
+
+class MaxWeightMatchingSolver:
+    """
+    Solves Maximum-Weight Bipartite Matching on the candidate graph with profit w_k = a_k - tau.
+    """
+
+    def __init__(self, tau: float = 0.70) -> None:
+        self.tau = float(tau)
+
+    def solve(
+        self,
+        unary: np.ndarray,
+        pairs: np.ndarray,
+        src_xy: np.ndarray,
+        ref_xy: np.ndarray,
+        Q: Optional[np.ndarray] = None,
+    ) -> Dict[str, Any]:
+        t0 = time.time()
+        N_s, N_r = unary.shape
+        M = len(pairs)
+        if M == 0:
+            return {
+                "solution": np.zeros(0, dtype=np.int32),
+                "src_xy": np.empty((0, 2), dtype=np.float32),
+                "ref_xy": np.empty((0, 2), dtype=np.float32),
+                "confidence": np.empty((0,), dtype=np.float32),
+                "energy": 0.0,
+                "linear_cost_energy": 0.0,
+                "runtime_s": time.time() - t0,
+                "solver": "maxweight_matching",
+            }
+
+        affinities = np.array([unary[i, j] for i, j in pairs], dtype=np.float64)
+        solution = solve_maxweight_matching(pairs, affinities, self.tau, N_s, N_r)
+
+        sel = np.where(solution == 1)[0]
+        matched_src_xy = src_xy[pairs[sel, 0]] if len(sel) > 0 else np.empty((0, 2), dtype=np.float32)
+        matched_ref_xy = ref_xy[pairs[sel, 1]] if len(sel) > 0 else np.empty((0, 2), dtype=np.float32)
+        matched_conf = affinities[sel] if len(sel) > 0 else np.empty((0,), dtype=np.float32)
+
+        linear_energy = -float(np.sum(matched_conf)) if len(matched_conf) > 0 else 0.0
+        qubo_energy = float(solution @ Q @ solution) if (Q is not None and len(solution) > 0) else linear_energy
+        runtime = time.time() - t0
+
+        return {
+            "solution": solution,
+            "src_xy": matched_src_xy,
+            "ref_xy": matched_ref_xy,
+            "confidence": matched_conf,
+            "energy": qubo_energy,
+            "linear_cost_energy": linear_energy,
+            "runtime_s": runtime,
+            "solver": "maxweight_matching",
+        }

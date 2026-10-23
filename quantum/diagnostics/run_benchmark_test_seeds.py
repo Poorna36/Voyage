@@ -87,7 +87,7 @@ def run_benchmark(test_seeds: List[int] = list(range(200, 230))) -> Dict[str, An
             "sift_ratio_ransac",
             "sift_noratio_ransac",
             "candidate_ransac",
-            "hungarian",
+            "hungarian_dense",
             "hungarian_thresholded",
             "spectral_matching",
             "sa_v3",
@@ -180,12 +180,12 @@ def run_benchmark(test_seeds: List[int] = list(range(200, 230))) -> Dict[str, An
             t_cand = time.time() - t0
             eval_and_append("candidate_ransac", all_s, all_r, t_cand)
 
-            # 4. plain hungarian
+            # 4. plain hungarian (dense)
             t0 = time.time()
             res_hp = h_plain.solve(unary, pairs, src_xy, ref_xy)
             t_hp = time.time() - t0
             s_hp, r_hp = get_pts(res_hp["solution"])
-            eval_and_append("hungarian", s_hp, r_hp, t_hp)
+            eval_and_append("hungarian_dense", s_hp, r_hp, t_hp)
 
             # 5. hungarian_thresholded
             t0 = time.time()
@@ -257,7 +257,7 @@ def run_benchmark(test_seeds: List[int] = list(range(200, 230))) -> Dict[str, An
         # Paired delta F1 vs baselines
         paired_dict = {}
         f1_sa = np.array([r["f1"] for r in seed_runs["sa_v3"]], dtype=np.float64)
-        for base in ["sift_ratio_ransac", "sift_noratio_ransac", "candidate_ransac", "hungarian", "hungarian_thresholded"]:
+        for base in ["sift_ratio_ransac", "sift_noratio_ransac", "candidate_ransac", "hungarian_dense", "hungarian_thresholded"]:
             f1_b = np.array([r["f1"] for r in seed_runs[base]], dtype=np.float64)
             delta = f1_sa - f1_b
             ci_low, ci_high = bootstrap_ci(delta)

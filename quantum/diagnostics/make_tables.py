@@ -112,7 +112,7 @@ def make_attribution_table(json_path: Optional[Path] = None) -> str:
         lines.append("|---|---|---|---|---|---|---|---|---|")
 
         for cond, methods in mode_data.items():
-            h_p = methods.get("hungarian", {}).get("mean_f1", 0.0) * 100.0
+            h_p = (methods.get("hungarian_dense") or methods.get("hungarian", {})).get("mean_f1", 0.0) * 100.0
             h_t = methods.get("hungarian_thresholded", {}).get("mean_f1", 0.0) * 100.0
             u_o = methods.get("v3_unary_only", {}).get("mean_f1", 0.0) * 100.0
             d_r = methods.get("v3_dist_only", {}).get("mean_f1", 0.0) * 100.0
@@ -151,7 +151,7 @@ def make_benchmark_table(json_path: Optional[Path] = None) -> str:
         "sift_ratio_ransac",
         "sift_noratio_ransac",
         "candidate_ransac",
-        "hungarian",
+        "hungarian_dense",
         "hungarian_thresholded",
         "spectral_matching",
         "sa_v3",
@@ -195,13 +195,13 @@ def make_benchmark_table(json_path: Optional[Path] = None) -> str:
 
     # 2. Paired per-seed delta F1 table
     lines.append("#### Paired Per-Seed F1 Difference $\\Delta F1 = F1(\\text{sa\\_v3}) - F1(\\text{baseline})$ [95% Bootstrap CI]\n")
-    lines.append("| Condition | vs. `sift_ratio_ransac` | vs. `sift_noratio_ransac` | vs. `candidate_ransac` | vs. `hungarian` | vs. `hungarian_thresholded` |")
+    lines.append("| Condition | vs. `sift_ratio_ransac` | vs. `sift_noratio_ransac` | vs. `candidate_ransac` | vs. `hungarian_dense` | vs. `hungarian_thresholded` |")
     lines.append("|---|---|---|---|---|---|")
 
     paired = data.get("paired_deltas", {})
     for cond, d_dict in paired.items():
         row_strs = []
-        for base in ["sift_ratio_ransac", "sift_noratio_ransac", "candidate_ransac", "hungarian", "hungarian_thresholded"]:
+        for base in ["sift_ratio_ransac", "sift_noratio_ransac", "candidate_ransac", "hungarian_dense", "hungarian_thresholded"]:
             info = d_dict.get(base, {})
             d_val = info.get("mean_delta", 0.0) * 100.0
             ci_low = info.get("ci_low", 0.0) * 100.0

@@ -65,7 +65,12 @@ from src.selection.anms import anms_ssc
 from .qubo_builder import QUBOBuilder
 from .annealer import SimulatedQuantumAnnealer
 from .qaoa import QAOASolver
-from .classical_baseline import HungarianSolver, ClassicalSimulatedAnnealer, SpectralMatchingSolver
+from .classical_baseline import (
+    HungarianSolver,
+    ClassicalSimulatedAnnealer,
+    SpectralMatchingSolver,
+    MaxWeightMatchingSolver,
+)
 
 log = logging.getLogger(__name__)
 
@@ -421,7 +426,7 @@ class QUBOMatcher(BaseMatcher):
             return self._sqa.solve(Q)
         elif self.solver_name == "qaoa":
             return self._qaoa.solve(Q)
-        elif self.solver_name in ("classical", "hungarian"):
+        elif self.solver_name in ("classical", "hungarian", "hungarian_dense"):
             result = self._hungarian.solve(unary, pairs, src_xy, ref_xy, Q=Q)
             # Re-format to match solver contract
             return {
@@ -430,6 +435,29 @@ class QUBOMatcher(BaseMatcher):
                 "linear_cost_energy": result.get("linear_cost_energy"),
                 "runtime_s": result["runtime_s"],
                 "solver": result["solver"],
+            }
+        elif self.solver_name in ("hungarian_candidates", "candidate_hungarian"):
+            h_cand = HungarianSolver(
+                confidence_threshold=self.conf_thresh,
+                restrict_to_candidates=True,
+            )
+            result = h_cand.solve(unary, pairs, src_xy, ref_xy, Q=Q)
+            return {
+                "solution": result["solution"],
+                "energy": result["energy"],
+                "linear_cost_energy": result.get("linear_cost_energy"),
+                "runtime_s": result["runtime_s"],
+                "solver": "hungarian_candidates",
+            }
+        elif self.solver_name in ("maxweight_matching", "max_weight"):
+            mw_solver = MaxWeightMatchingSolver(tau=self.qubo_builder.tau)
+            result = mw_solver.solve(unary, pairs, src_xy, ref_xy, Q=Q)
+            return {
+                "solution": result["solution"],
+                "energy": result["energy"],
+                "linear_cost_energy": result.get("linear_cost_energy"),
+                "runtime_s": result["runtime_s"],
+                "solver": "maxweight_matching",
             }
         elif self.solver_name in ("hungarian_thresholded", "thresholded_hungarian"):
             h_thresh = HungarianSolver(confidence_threshold=self.qubo_builder.tau, restrict_below_threshold=True)

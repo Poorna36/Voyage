@@ -140,7 +140,7 @@
       "failures": 0,
       "runtime_mean": 0.024054884910583496
     },
-    "hungarian": {
+    "hungarian_dense": {
       "matches_mean": 13.233333333333333,
       "inliers_mean": 12.133333333333333,
       "precision_mean": 0.916757552160029,
