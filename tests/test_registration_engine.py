@@ -1,0 +1,101 @@
+"""
+tests/test_registration_engine.py
+=================================
+The registration engine must report measured values only.
+"""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from api.services import pair_generator
+from api.services.registration import checkpoint_rmse, register
+
+
+def _textured(seed: int = 3, size: int = 400) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    img = cv2.GaussianBlur(rng.integers(0, 255, (size, size)).astype(np.uint8), (0, 0), 2.0)
+    for _ in range(40):
+        c = tuple(int(v) for v in rng.integers(20, size - 20, 2))
+        cv2.circle(img, c, int(rng.integers(4, 25)), int(rng.integers(0, 255)), -1)
+    return img
+
+
+def test_checkpoint_rmse_zero_for_identical_models():
+    M = cv2.getRotationMatrix2D((100, 100), 7.0, 1.1)
+    H = np.vstack([M, [0, 0, 1]])
+    assert checkpoint_rmse(H, M, (200, 200)) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_register_recovers_known_warp():
+    src = _textured()
+    truth = pair_generator.simulated_warp_matrix(src.shape, rot_deg=4.0, scale=1.03, dx=6.0, dy=-4.0)
+    ref = cv2.warpAffine(src, truth, (src.shape[1], src.shape[0]), borderMode=cv2.BORDER_REFLECT_101)
+
+    res = register(src, ref, "sift", truth=truth)
+
+    assert res.status == "registered"
+    assert res.inlier_count >= 8
+    assert res.gt_rmse_px is not None and res.gt_rmse_px < 0.5
+    assert res.rotation_deg == pytest.approx(4.0, abs=0.1)
+    assert res.scale_factor == pytest.approx(1.03, abs=0.01)
+    assert res.ssim_after_warp is not None and res.ssim_after_warp > 0.8
+    assert len(res.keypoints) == min(res.candidate_count, 300)
+    assert all(kp["is_inlier"] in (True, False) for kp in res.keypoints)
+
+
+def test_register_reports_failure_instead_of_inventing_matches():
+    flat = np.full((200, 200), 128, np.uint8)
+    res = register(flat, flat.copy(), "sift")
+    assert res.status in ("insufficient_matches", "skipped")
+    assert res.inlier_count == 0
+    assert res.residual_rmse_px is None
+    assert res.keypoints == []
+
+
+@pytest.fixture()
+def isolated_processed(tmp_path, monkeypatch):
+    monkeypatch.setattr(pair_generator, "PROCESSED_DIR", tmp_path)
+    return tmp_path
+
+
+def test_generated_pair_records_truth_and_measured_metrics(isolated_processed):
+    record = pair_generator.load_pair_record("tycho")
+    assert record["schema_version"] == pair_generator.GT_SCHEMA_VERSION
+    assert record["truth"]["source"] == "simulated"
+    assert record["rmse_kind"] == "checkpoint_vs_truth"
+    assert record["rmse_px"] < 1.0
+    # Only matchers that actually ran appear in the benchmark table.
+    assert list(record["matcher_benchmarks"]) == ["sift"]
+
+
+def test_stale_fabricated_records_are_regenerated(isolated_processed):
+    pair_generator.load_pair_record("tycho")
+    gt = isolated_processed / "tycho" / "ground_truth.json"
+    gt.write_text('{"rmse_px": 0.31, "matcher_winner": "lightglue"}')
+    record = pair_generator.load_pair_record("tycho")
+    assert record["schema_version"] == pair_generator.GT_SCHEMA_VERSION
+    assert record["matcher_winner"] == "sift"
+
+
+def test_pipeline_run_measures_and_records(isolated_processed):
+    from api.server import app
+
+    client = TestClient(app)
+    res = client.post("/api/pipeline/run", json={"pair_id": "tycho", "matcher": "lnift"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "completed"
+    m = body["metrics"]
+    assert m["matcher"] == "lnift"
+    assert m["inlier_count"] <= m["candidate_count"]
+    assert m["gt_rmse_px"] is not None
+
+    telemetry = client.get("/api/science/telemetry/tycho").json()
+    assert set(telemetry["matcher_benchmarks"]) == {"sift", "lnift"}
+    assert telemetry["matcher_winner"] in {"sift", "lnift"}
+
+    history = client.get("/api/pipeline/history").json()
+    assert any(run["run_id"] == body["run_id"] for run in history)

@@ -252,6 +252,7 @@ export function App() {
         if (telemetryData) {
           setLiveTelemetry({
             rmsePx: telemetryData.rmse_px,
+            rmseKind: telemetryData.rmse_kind ?? null,
             ssim: telemetryData.ssim,
             inlierRatio: telemetryData.inlier_ratio,
             inlierCount: telemetryData.inlier_count,
@@ -262,7 +263,7 @@ export function App() {
             solarIncidenceDeg: telemetryData.solar_incidence_deg,
             solarEmissionDeg: telemetryData.solar_emission_deg,
             solarAzimuthDeg: telemetryData.solar_azimuth_deg,
-            matcherWinner: telemetryData.matcher_winner as any,
+            matcherWinner: (telemetryData.matcher_winner as TelemetryData['matcherWinner']) ?? null,
             pairId: telemetryData.pair_id,
             utc: telemetryData.utc || new Date().toISOString(),
             runtimeS: telemetryData.runtime_s,
@@ -525,7 +526,7 @@ export function App() {
               <KeypointViewer
                 key={selectedScene.id}
                 pairId={selectedScene.id}
-                rmsePx={activeTelemetry.rmsePx}
+                rmsePx={activeTelemetry.rmsePx ?? undefined}
                 srcSensor={pairSensorInfo?.srcSensor}
                 refSensor={pairSensorInfo?.refSensor}
                 srcGsd={pairSensorInfo?.srcGsd}

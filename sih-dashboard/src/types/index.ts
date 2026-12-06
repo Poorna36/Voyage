@@ -41,22 +41,24 @@ export interface ScenePreset {
 }
 
 export interface TelemetryData {
-  rmsePx: number;
-  ssim: number;
+  // null = not measured for this pair (the API never invents a value)
+  rmsePx: number | null;
+  rmseKind?: 'checkpoint_vs_truth' | 'inlier_residual' | null;
+  ssim: number | null;
   inlierRatio: number;
   inlierCount: number;
   candidateCount: number;
   spatialCoverage: number;
-  gridDensityStd: number;
-  refinementGainPx: number;
-  solarIncidenceDeg: number;
-  solarEmissionDeg: number;
-  solarAzimuthDeg: number;
-  matcherWinner: MatcherType;
+  gridDensityStd: number | null;
+  refinementGainPx: number | null;
+  solarIncidenceDeg: number | null;
+  solarEmissionDeg: number | null;
+  solarAzimuthDeg: number | null;
+  matcherWinner: MatcherType | null;
   pairId: string;
   utc: string;
   runtimeS: number;
-  ladderLevel: number; // 0=similarity, 1=affine, 2=homography
+  ladderLevel: number | null; // 0=similarity, 1=affine, 2=homography
   rotationDeg?: number;
   scaleFactor?: number;
   translationDxPx?: number;

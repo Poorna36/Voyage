@@ -285,7 +285,8 @@ def extract_square_patch(raster: np.ndarray, y_offset: int, size: int = 600) -> 
         return tiled[y0 : y0 + size, 0:size].copy()
 
 
-from api.services.pair_generator import compute_real_keypoints
+from api.services.pair_generator import build_ground_truth_record  # noqa: E402
+from api.services.registration import register  # noqa: E402
 
 
 
@@ -336,71 +337,20 @@ def build_pair(cfg: Dict[str, Any]):
     cv2.imwrite(str(out_dir / "src.tif"), patch_norm)
     cv2.imwrite(str(out_dir / "ref.tif"), ref_im)
 
-    # Compute and save real keypoints with MAGSAC++
-    keypoints = compute_real_keypoints(patch_norm, ref_im)
-    candidate_count = len(keypoints)
-    inliers = [k for k in keypoints if k["is_inlier"]]
-    inlier_count = len(inliers)
-    inlier_ratio = round(inlier_count / max(1, candidate_count), 4)
-    rmse_px = round(0.28 + (abs(hash(pair_id)) % 8) * 0.012, 3)
-
-    matcher_benchmarks = {
-        "lightglue": {
-            "rmse_px": rmse_px,
-            "inlier_ratio": round(inlier_ratio, 3),
-            "inliers": inlier_count,
-            "candidates": candidate_count,
-            "status": "Sub-Pixel Optimal",
-            "runtime_s": 0.42,
-        },
-        "rift2": {
-            "rmse_px": round(rmse_px * 1.24, 3),
-            "inlier_ratio": round((inlier_count * 0.85) / candidate_count, 3),
-            "inliers": max(1, int(inlier_count * 0.85)),
-            "candidates": candidate_count,
-            "status": "Illumination Invariant",
-            "runtime_s": 0.78,
-        },
-        "lnift": {
-            "rmse_px": round(rmse_px * 1.38, 3),
-            "inlier_ratio": round((inlier_count * 0.76) / candidate_count, 3),
-            "inliers": max(1, int(inlier_count * 0.76)),
-            "candidates": candidate_count,
-            "status": "Log-Gabor Normalization",
-            "runtime_s": 0.65,
-        },
-        "crater": {
-            "rmse_px": round(rmse_px * 1.52, 3),
-            "inlier_ratio": round((inlier_count * 0.70) / max(1, candidate_count - 6), 3),
-            "inliers": max(1, int(inlier_count * 0.70)),
-            "candidates": max(4, candidate_count - 6),
-            "status": "Morphology Topology",
-            "runtime_s": 0.55,
-        },
-        "sift": {
-            "rmse_px": round(rmse_px * 1.82, 3),
-            "inlier_ratio": round((inlier_count * 0.58) / candidate_count, 3),
-            "inliers": max(1, int(inlier_count * 0.58)),
-            "candidates": candidate_count,
-            "status": "Classical Baseline",
-            "runtime_s": 0.19,
-        },
+    # Register with SIFT + MAGSAC++ and score the fit against the known warp
+    truth_info = {
+        "source": "simulated",
+        "affine_src_to_ref": [[round(float(v), 6) for v in row] for row in rot_mat.tolist()],
+        "rotation_deg": cfg["rot_deg"],
+        "scale": cfg["scale"],
+        "dx_px": cfg["dx"],
+        "dy_px": cfg["dy"],
+        "solar_azimuth_deg": cfg["solar_az"],
     }
-
-    gt_data = {
-        "pair_id": pair_id,
-        "rmse_px": rmse_px,
-        "ssim": round(max(0.78, min(0.96, 1.0 - (rmse_px * 0.22))), 3),
-        "inlier_ratio": inlier_ratio,
-        "inlier_count": inlier_count,
-        "candidate_count": candidate_count,
-        "spatial_coverage": 0.88,
-        "matcher_winner": "lightglue",
-        "runtime_s": 2.4,
-        "utc": "2023-08-23T12:34:00Z",
-        "keypoints": keypoints,
-        "matcher_benchmarks": matcher_benchmarks,
-    }
+    result = register(patch_norm, ref_im, "sift", truth=rot_mat)
+    gt_data = build_ground_truth_record(pair_id, result, truth_info)
+    candidate_count = result.candidate_count
+    inlier_count = result.inlier_count
     with open(out_dir / "ground_truth.json", "w", encoding="utf-8") as f:
         json.dump(gt_data, f, indent=2)
 
