@@ -8,7 +8,7 @@ import {
   MapPin, Table, FileText, Package, Check, Loader2
 } from 'lucide-react';
 import type { TelemetryData, SLZDiagnostic, SpectralData, ScenePreset } from '../types';
-import { API_BASE, getKeypointMatches } from '../services/api';
+import { API_BASE, getKeypointMatches, type PipelineResult } from '../services/api';
 import { fmt } from '../utils/format';
 
 interface ResultsViewProps {
@@ -19,6 +19,8 @@ interface ResultsViewProps {
   onNavigateToTab?: (tab: '3d' | '2d') => void;
   isBackendOnline?: boolean;
   isLoading?: boolean;
+  /** Pipeline runs for this target, newest first. */
+  runHistory?: PipelineResult[];
 }
 
 export const ResultsView: React.FC<ResultsViewProps> = ({
@@ -29,6 +31,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   onNavigateToTab,
   isBackendOnline = false,
   isLoading = false,
+  runHistory = [],
 }) => {
   const [activeVisualMode, setActiveVisualMode] = useState<'overlay' | 'split' | 'difference'>('overlay');
   const [overlayOpacity, setOverlayOpacity] = useState<number>(0.5);
@@ -1022,6 +1025,52 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
           )}
         </div>
       </div>
+
+      {/* ── 4b. RECENT PIPELINE RUNS FOR THIS TARGET ── */}
+      {runHistory.length > 0 && (
+        <div className="p-6 rounded-3xl bg-white/[0.02] border border-white/10 space-y-4">
+          <h2 className="text-base font-bold text-white flex items-center gap-2 pb-3 border-b border-white/10">
+            <Activity size={18} className="text-[#2997FF]" />
+            <span>Recent Runs</span>
+            <span className="text-xs font-normal text-white/40">({runHistory.length})</span>
+          </h2>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="text-white/40 uppercase tracking-wider text-[10px] border-b border-white/10">
+                  <th className="py-2 pr-4 font-semibold">Time (UTC)</th>
+                  <th className="py-2 pr-4 font-semibold">Matcher</th>
+                  <th className="py-2 pr-4 font-semibold">Status</th>
+                  <th className="py-2 pr-4 font-semibold">RMSE</th>
+                  <th className="py-2 pr-4 font-semibold">Inliers</th>
+                  <th className="py-2 pr-4 font-semibold">Runtime</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runHistory.slice(0, 10).map((run) => {
+                  const m = (run.metrics || {}) as Record<string, unknown>;
+                  const rmse = typeof m.rmse_px === 'number' ? m.rmse_px : null;
+                  const inliers = typeof m.inlier_count === 'number' ? m.inlier_count : null;
+                  const candidates = typeof m.candidate_count === 'number' ? m.candidate_count : null;
+                  return (
+                    <tr key={run.run_id} className="border-b border-white/5 text-white/80">
+                      <td className="py-2 pr-4 font-mono">{run.timestamp.replace('T', ' ').replace('Z', '')}</td>
+                      <td className="py-2 pr-4 font-mono uppercase">
+                        {run.matcher}
+                        {m.requested_matcher === 'auto' && <span className="ml-1 text-[10px] text-[#2997FF]">(MSM)</span>}
+                      </td>
+                      <td className={`py-2 pr-4 ${run.status === 'completed' ? 'text-emerald-400' : 'text-amber-300'}`}>{run.status}</td>
+                      <td className="py-2 pr-4 font-mono">{fmt(rmse, 3)} px</td>
+                      <td className="py-2 pr-4 font-mono">{inliers ?? '—'} / {candidates ?? '—'}</td>
+                      <td className="py-2 pr-4 font-mono">{fmt(run.runtime_s)} s</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* ── 5. MULTI-MATCHER BENCHMARK COMPARISON TABLE ── */}
       <div className="p-6 rounded-3xl bg-white/[0.02] border border-white/10 space-y-4">

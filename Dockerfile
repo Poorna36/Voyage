@@ -60,7 +60,7 @@ COPY --from=frontend /app/sih-dashboard/dist ./sih-dashboard/dist
 
 # Runtime-writable paths: generated pairs, uploads manifest, matcher
 # overrides (configs/matchers.local.yaml), results, Ultralytics settings.
-RUN mkdir -p data/processed data/raw data/pairs results /app/.cache \
+RUN mkdir -p data/processed data/raw data/pairs data/runs results /app/.cache \
     && chown -R voyage:voyage data results configs /app/.cache
 
 ENV PATH="/opt/venv/bin:$PATH" \
@@ -77,5 +77,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD curl -fsS "http://localhost:${PORT}/api/health" || exit 1
 
-# One worker: pipeline history is kept in process memory.
 CMD ["sh", "-c", "exec uvicorn api.server:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*'"]

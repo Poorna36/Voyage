@@ -18,14 +18,14 @@ dashboard and the API into one image, and FastAPI serves the dashboard on
    | `LOG_LEVEL` | Optional. Default `INFO`. |
 
    `PORT` is provided by Railway.
-3. Attach a volume at `/app/data/processed` so generated pairs and uploads
-   survive redeploys.
+3. Attach a volume at `/app/data` so generated pairs, uploads and the
+   pipeline run history survive redeploys.
 4. Deploy. Check `https://<your-domain>/api/ready` returns `"status": "ready"`.
 
 ## Notes
 
-- Run one replica with one worker: pipeline history is held in process
-  memory.
+- Run history is appended to `data/runs/history.jsonl` with a file lock,
+  so several workers on one volume are fine.
 - LightGlue runs on CPU (about 9 s per 600×600 pair). Use SIFT or LNIFT,
   or `matcher: "auto"`, for interactive use.
 - To host the dashboard separately (Vercel, nginx), build

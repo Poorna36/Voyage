@@ -2,22 +2,22 @@
 api/routes/pipeline.py
 ----------------------
 Pipeline execution endpoints. ``POST /api/pipeline/run`` runs a real
-matcher on a pair and returns measured registration metrics; recent runs
-are kept in memory for ``/status`` and ``/history``.
+matcher on a pair and returns measured registration metrics; runs are
+persisted (api/services/run_history.py) for ``/status`` and ``/history``.
 """
 from __future__ import annotations
 
 import logging
-from collections import OrderedDict
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from api.manifest import find_pair
+from api.services import run_history
 from api.security import BodyId, PairId
 
 logger = logging.getLogger(__name__)
@@ -50,16 +50,6 @@ class PipelineResult(BaseModel):
     runtime_s: float
     timestamp: str
 
-
-# ── Recent runs, kept in memory (bounded) ──
-MAX_REMEMBERED_RUNS = 200
-_jobs: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
-
-
-def _remember(run: Dict[str, Any]) -> None:
-    _jobs[run["run_id"]] = run
-    while len(_jobs) > MAX_REMEMBERED_RUNS:
-        _jobs.popitem(last=False)
 
 # Selenographic Landing Site Presets (bidirectional synchronization with frontend)
 CRATER_PRESETS: Dict[str, Dict[str, Any]] = {
@@ -298,19 +288,23 @@ def run_pipeline(request: PipelineRunRequest):
         runtime_s=round(time.perf_counter() - start_time, 3),
         timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     )
-    _remember(pipeline_result.model_dump())
+    run_history.record(pipeline_result.model_dump())
     return pipeline_result
 
 
 @router.get("/status/{run_id}")
 async def get_pipeline_status(run_id: PairId):
-    """Check the status of a pipeline run."""
-    if run_id not in _jobs:
+    """One pipeline run by ID."""
+    run = run_history.get(run_id)
+    if run is None:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found")
-    return _jobs[run_id]
+    return run
 
 
 @router.get("/history")
-async def pipeline_history():
-    """Return all completed pipeline runs."""
-    return list(_jobs.values())
+async def pipeline_history(
+    limit: int = Query(100, ge=1, le=500),
+    pair_id: Optional[str] = Query(None, max_length=128),
+):
+    """Recent pipeline runs, newest first (persisted across restarts)."""
+    return run_history.recent(limit=limit, pair_id=pair_id.lower() if pair_id else None)

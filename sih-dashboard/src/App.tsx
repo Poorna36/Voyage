@@ -118,6 +118,7 @@ export function App() {
     datasetStats,
     matcherParams: backendMatcherParams,
     lastPipelineResult,
+    pipelineHistory,
     saveMatcherConfig,
     runPipelineOnPair,
     refreshData,
@@ -584,6 +585,9 @@ export function App() {
                 selectedScene={selectedScene}
                 isBackendOnline={isBackendOnline}
                 isLoading={isLoadingScience}
+                runHistory={pipelineHistory.filter(
+                  (r) => r.pair_id === selectedScene.id || selectedScene.id.startsWith(`${r.pair_id}-`),
+                )}
               />
             </div>
           )}

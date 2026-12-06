@@ -93,7 +93,7 @@ Interactive reference at `/docs`. The main endpoints:
 | GET | `/api/datasets/{pair_id}/image/{src\|ref}` | Pair imagery |
 | GET | `/api/datasets/{pair_id}/crop` | Deep-zoom crop with local matches |
 | POST | `/api/pipeline/run` | Run a matcher (`sift`, `lnift`, `rift2`, `lightglue`, `crater`, or `auto`) |
-| GET | `/api/pipeline/history` | Recent runs (in memory) |
+| GET | `/api/pipeline/history` | Recent runs, newest first (`?pair_id=`, `?limit=`); persisted in `data/runs/history.jsonl` |
 | GET | `/api/science/telemetry/{pair_id}` | Measured registration telemetry |
 | GET | `/api/science/keypoints/{pair_id}` | Measured matches with inlier flags |
 | GET/POST | `/api/config/matcher-params` | Tunable matcher parameters (POST needs `X-API-Key`) |
@@ -149,7 +149,6 @@ server's access log.
   performance. Upload real OHRC/NAC pairs for that.
 - **Safe-landing-zone figures** are image-gradient heuristics, not a
   DEM-based hazard analysis.
-- **Pipeline history** is kept in process memory, so run a single worker.
 
 ## Data provenance
 
