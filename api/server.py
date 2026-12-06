@@ -28,11 +28,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from api.routes import datasets, config, pipeline, metrics, science  # noqa: E402
 
-# ── Logging ──
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-)
+from api import __version__  # noqa: E402
+from api import observability  # noqa: E402
+
+# ── Logging (LOG_LEVEL env, default INFO) ──
+observability.configure_logging()
 logger = logging.getLogger("api.server")
 
 # ── FastAPI Application ──
@@ -44,7 +44,7 @@ app = FastAPI(
         "Serves dataset manifests, pipeline configurations, registration "
         "metrics, and orchestrates pipeline execution."
     ),
-    version="0.1.0",
+    version=__version__,
     docs_url="/docs",
     redoc_url="/redoc",
 )
@@ -67,6 +67,9 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-API-Key"],
 )
 
+# Request IDs, access log, JSON 500s without internals.
+observability.install(app)
+
 # ── Register Route Modules ──
 app.include_router(datasets.router)
 app.include_router(config.router)
@@ -75,15 +78,53 @@ app.include_router(metrics.router)
 app.include_router(science.router)
 
 
-# ── Health Check ──
+# ── Health & readiness ──
 @app.get("/api/health")
 async def health_check():
-    """Health check endpoint for frontend connectivity verification."""
-    return {
-        "status": "online",
-        "service": "SIH26166 Lunar Pipeline API",
-        "version": "0.1.0",
-    }
+    """Liveness: the process is up and serving requests."""
+    return {"status": "online", "service": "voyage-api", "version": __version__}
+
+
+@app.get("/api/ready")
+def readiness_check():
+    """Readiness: dependencies the pipeline needs are usable.
+
+    Returns 503 with the failing checks when the service should not take
+    traffic (for example a read-only data volume).
+    """
+    import tempfile
+
+    from fastapi.responses import JSONResponse
+
+    from api.manifest import MANIFEST_PATH
+    from api.services.msm_routing import get_selector
+
+    checks: dict = {}
+    processed = PROJECT_ROOT / "data" / "processed"
+    try:
+        processed.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=processed):
+            pass
+        checks["processed_dir_writable"] = True
+    except OSError:
+        checks["processed_dir_writable"] = False
+    checks["manifest_present"] = MANIFEST_PATH.exists()
+    try:
+        import cv2  # noqa: F401
+
+        checks["opencv"] = True
+    except ImportError:
+        checks["opencv"] = False
+    try:
+        checks["msm_model_loaded"] = bool(get_selector().is_loaded)
+    except Exception:
+        checks["msm_model_loaded"] = False
+
+    # MSM is optional (auto routing falls back to SIFT); the rest are required.
+    required = ("processed_dir_writable", "manifest_present", "opencv")
+    ready = all(checks[k] for k in required)
+    body = {"status": "ready" if ready else "not_ready", "version": __version__, "checks": checks}
+    return JSONResponse(status_code=200 if ready else 503, content=body)
 
 
 @app.get("/")
@@ -97,7 +138,7 @@ async def root():
         return FileResponse(frontend_dist / "index.html")
 
     return {
-        "message": "SIH26166 Lunar Correspondence Pipeline API",
+        "message": "Voyage lunar co-registration API",
         "docs": "/docs",
         "health": "/api/health",
         "endpoints": {
