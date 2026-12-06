@@ -1,69 +1,81 @@
+# syntax=docker/dockerfile:1
 # ==============================================================================
-# SIH 2026 PS-26166: Lunar Image Correspondence & Pipeline Dashboard
-# Multi-stage Production Dockerfile for Railway Deployment (Unified Fullstack)
+# Voyage: lunar co-registration API + dashboard in one image.
+#
+#   docker build -t voyage .
+#   docker run -p 8000:8000 -e VOYAGE_API_KEY=change-me voyage
+#
+# Stages: dashboard build (Node) -> Python dependencies (with compilers)
+# -> slim runtime (no compilers, non-root user).
 # ==============================================================================
 
-# ── Stage 1: Build Frontend (Node.js) ──
-FROM node:20-slim AS frontend-builder
+# ── Stage 1: dashboard ──
+FROM node:22-slim AS frontend
 WORKDIR /app/sih-dashboard
-
-# Install frontend dependencies
-COPY sih-dashboard/package*.json ./
-RUN npm ci
-
-# Copy frontend source and build production bundle
+COPY sih-dashboard/package.json sih-dashboard/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY sih-dashboard/ ./
-ENV NODE_OPTIONS="--max-old-space-size=2048"
+# Same-origin API: the backend serves the built dashboard.
+ENV VITE_API_BASE_URL=""
 RUN npm run build
 
-# ── Stage 2: Python Backend Runtime ──
-FROM python:3.12-slim AS runner
+# ── Stage 2: Python dependencies ──
+FROM python:3.12-slim AS pydeps
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential git \
+    && rm -rf /var/lib/apt/lists/*
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH" PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+# CPU-only torch first, so pip never pulls the multi-GB CUDA wheels.
+RUN pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+COPY requirements.txt ./
+RUN grep -v -E '^(torch|torchvision)([>=<~]|$)' requirements.txt > /tmp/reqs.txt \
+    && pip install -r /tmp/reqs.txt \
+    # Server image: swap the GUI OpenCV build (pulled in by ultralytics, needs
+    # X11 libs) for the headless one with the same version.
+    && CV_VERSION=$(python -c "import importlib.metadata as m; print(m.version('opencv-python'))") \
+    && pip uninstall -y opencv-python \
+    && pip install "opencv-python-headless==${CV_VERSION}"
+# Bake the SuperPoint + LightGlue weights into the image (no download at request time).
+ENV TORCH_HOME=/opt/torch-cache
+RUN python -c "from lightglue import LightGlue, SuperPoint; SuperPoint(); LightGlue(features='superpoint')"
+
+# ── Stage 3: runtime ──
+FROM python:3.12-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 voyage
 
 WORKDIR /app
-
-# Install system dependencies for OpenCV, GDAL/rasterio, Git, and build tools
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libgl1 \
-    libglib2.0-0 \
-    libgomp1 \
-    git \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# Optimize PyTorch installation: install CPU wheels first to prevent downloading 2.5GB CUDA packages
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
-
-# Install remaining requirements
-COPY requirements.txt ./
-RUN grep -v -E '^(torch|torchvision)([>=<~]|$)' requirements.txt > reqs_no_torch.txt && \
-    pip install --no-cache-dir -r reqs_no_torch.txt
-
-# Copy backend application source code, metadata, configs, and scripts
+COPY --from=pydeps /opt/venv /opt/venv
+COPY --from=pydeps /opt/torch-cache /opt/torch-cache
 COPY api/ ./api/
-COPY data/ ./data/
+COPY src/ ./src/
 COPY configs/ ./configs/
+COPY data/ ./data/
 COPY models/ ./models/
 COPY scripts/ ./scripts/
-COPY src/ ./src/
+COPY --from=frontend /app/sih-dashboard/dist ./sih-dashboard/dist
 
-# Copy built frontend assets from Stage 1 into sih-dashboard/dist
-COPY --from=frontend-builder /app/sih-dashboard/dist ./sih-dashboard/dist
+# Runtime-writable paths: generated pairs, uploads manifest, matcher
+# overrides (configs/matchers.local.yaml), results, Ultralytics settings.
+RUN mkdir -p data/processed data/raw data/pairs results /app/.cache \
+    && chown -R voyage:voyage data results configs /app/.cache
 
-# Ensure runtime directories exist
-RUN mkdir -p data/processed data/raw data/calibrated data/pairs results
-
-# Environment variables
-ENV PYTHONUNBUFFERED=1 \
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    TORCH_HOME=/opt/torch-cache \
+    YOLO_CONFIG_DIR=/app/.cache/ultralytics \
+    MPLCONFIGDIR=/app/.cache/matplotlib \
     PORT=8000
 
+USER voyage
 EXPOSE 8000
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD curl -f http://localhost:${PORT}/api/health || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD curl -fsS "http://localhost:${PORT}/api/health" || exit 1
 
-# Start FastAPI server on dynamic $PORT provided by Railway
-CMD ["sh", "-c", "python -m uvicorn api.server:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# One worker: pipeline history is kept in process memory.
+CMD ["sh", "-c", "exec uvicorn api.server:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*'"]
