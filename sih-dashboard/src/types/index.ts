@@ -95,6 +95,8 @@ export interface SpectralData {
   data: SpectralDataPoint[];
   absorptionTroughWavelength: number; // µm (3.0 for water-ice)
   absorptionDepth: number; // relative depth 0-1
+  /** "modelled_from_catalog": generated from catalog values, not extracted from IIRS data */
+  source?: string;
 }
 
 export interface KeypointMatch {
@@ -130,9 +132,11 @@ export interface SLZDiagnostic {
   optimalLandingSite?: {
     lat: number;
     lon: number;
-    elevationM?: number;
+    elevationM?: number | null;
     hazardProbability?: number;
   };
+  /** curated_reference | catalog_slope_heuristic | image_gradient_heuristic (none is a DEM analysis) */
+  source?: string;
 }
 
 export interface PipelineOptions {

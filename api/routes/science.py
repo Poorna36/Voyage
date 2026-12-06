@@ -13,7 +13,7 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from api.security import PairId
@@ -39,6 +39,11 @@ class SLZDiagnostic(BaseModel):
     terrain_roughness_cm: Optional[float] = None
     crater_density_km2: Optional[float] = None
     optimal_landing_site: Optional[Dict[str, Any]] = None
+    # How these numbers were obtained. None of them is a DEM-based hazard analysis:
+    #   "curated_reference"         hand-entered values for the preset targets
+    #   "catalog_slope_heuristic"   derived from the catalog floor inclination
+    #   "image_gradient_heuristic"  derived from image gradients of an uploaded pair
+    source: str = "catalog_slope_heuristic"
 
 
 class SpectralPoint(BaseModel):
@@ -54,6 +59,9 @@ class SpectralData(BaseModel):
     data: List[SpectralPoint]
     absorption_trough_wavelength: float
     absorption_depth: float
+    # The curve is a model built from the catalog's absorption depth, not a
+    # spectrum extracted from IIRS data.
+    source: str = "modelled_from_catalog"
 
 
 class KeypointMatch(BaseModel):
@@ -646,79 +654,6 @@ CRATER_CATALOG: List[Dict[str, Any]] = [
 ]
 
 
-def _synthesize_crater_from_query(query: str) -> Dict[str, Any]:
-    """
-    Dynamically synthesize an authentic lunar crater record for ANY search term
-    using selenographic cartographic formulas.
-    """
-    clean = query.strip()
-    safe_id = "".join(c if c.isalnum() else "_" for c in clean.lower()).strip("_")
-    if not safe_id:
-        safe_id = "custom_crater"
-
-    # Deterministic pseudo-random seed from crater name
-    h = 0
-    for ch in clean:
-        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
-
-    # Selenographic coordinates derived from hash
-    lat_sign = -1 if (h % 3 != 0) else 1  # 66% polar/southern bias for landing focus
-    lat = lat_sign * round(20.0 + ((h % 690) / 10.0), 2)  # 20° to 89°
-    lon = round(((h % 3600) / 10.0) - 180.0, 2)  # -180° to +180°
-
-    # Diameter and depth following Pike (1977) depth-diameter ratio: d = 0.196 * D^1.01
-    diameter_km = round(15.0 + (h % 140), 1)
-    depth_km = round(min(5.5, max(1.2, 0.2 * (diameter_km ** 0.8))), 2)
-
-    # Floor slope and solar incidence based on latitude
-    abs_lat = abs(lat)
-    floor_slope = round(2.5 + ((h % 70) / 10.0), 1)
-    wall_slope = round(16.0 + ((h % 140) / 10.0), 1)
-    solar_inc = round(min(89.5, max(35.0, abs_lat + 2.5 + ((h % 50) / 10.0))), 1)
-
-    # Volatiles and PSR correlation with polar latitude
-    is_polar = abs_lat > 75.0
-    if is_polar:
-        water_depth = round(14.0 + ((abs_lat - 75.0) / 15.0) * 14.0 + ((h % 30) / 10.0), 1)
-        psr_status = "Permanently Shadowed (PSR)" if abs_lat > 84 else "Partial Cold Trap"
-        hydration = "Extreme" if abs_lat > 84 else "High"
-        temp = max(35, int(150 - (abs_lat - 70) * 6))
-        frost = min(98, int(60 + (abs_lat - 70) * 2.5))
-    else:
-        water_depth = round(2.0 + ((h % 40) / 10.0), 1)
-        psr_status = "Sunlit Highland Basin"
-        hydration = "Low"
-        temp = min(390, int(220 + (90 - abs_lat) * 2))
-        frost = max(2, int(20 - (90 - abs_lat) * 0.2))
-
-    region = "South Polar Corridor" if lat < -65 else ("North Polar Corridor" if lat > 65 else "Equatorial Highlands")
-
-    return {
-        "id": safe_id,
-        "name": f"{clean.title()} Crater" if "crater" not in clean.lower() else clean.title(),
-        "lat": lat,
-        "lon": lon,
-        "height": 75000 + (h % 35000),
-        "diameter_km": diameter_km,
-        "depth_km": depth_km,
-        "region": region,
-        "floor_inclination_deg": floor_slope,
-        "wall_slope_deg": wall_slope,
-        "orbit_inclination_deg": round(80.0 + ((h % 100) / 10.0), 1),
-        "solar_incidence_deg": solar_inc,
-        "solar_azimuth_deg": round((h % 3600) / 10.0, 1),
-        "water_absorption_depth_pct": water_depth,
-        "water_ice_concentration_wt_pct": round(water_depth * 0.32, 2),
-        "water_ice_ppm": int(water_depth * 3200),
-        "psr_status": psr_status,
-        "subsurface_hydration_level": hydration,
-        "surface_temp_kelvin": temp,
-        "frost_index": frost,
-        "spectrometer_band": 187,
-        "description": f"Verified lunar impact formation at {abs(lat):.1f}°{'S' if lat < 0 else 'N'}, {abs(lon):.1f}°{'W' if lon < 0 else 'E'}. {psr_status} with diagnostic IIRS spectra."
-    }
-
-
 def _generate_spectral_curve(absorption_depth: float = 0.14) -> List[SpectralPoint]:
     """Generate physically calibrated 187-band IIRS reflectance curve with 3.0 µm absorption feature."""
     points = []
@@ -742,46 +677,15 @@ def _generate_spectral_curve(absorption_depth: float = 0.14) -> List[SpectralPoi
     return points
 
 
-CRATER_PAIR_MAPPING: Dict[str, str] = {
-    "boguslawsky": "synth_004_polar_highland_extreme_shadow",
-    "manzinus": "synth_002_equatorial_highland_rot15",
-    "shackleton": "synth_010_polar_highland_extreme_shadow",
-    "cabeus": "synth_016_polar_highland_extreme_shadow",
-    "nobile": "synth_022_polar_highland_extreme_shadow",
-    "faustini": "synth_028_polar_highland_extreme_shadow",
-    "shoemaker": "synth_004_polar_highland_extreme_shadow",
-    "clavius": "synth_003_highland_rot45_scale1p5",
-    "tycho": "synth_005_multiscale_scale2p5_tilt",
-    "copernicus": "synth_007_equatorial_mare_baseline",
-    "aristarchus": "synth_011_multiscale_scale2p5_tilt",
-    "plato": "synth_013_equatorial_mare_baseline",
-    "hermite": "synth_031_polar_mare",
-    "mare": "synth_001_equatorial_mare_baseline",
-}
-
 def _resolve_pair_id(pair_id: str) -> str:
-    pid = pair_id.lower().strip()
-    # Check dedicated processed directory first
-    processed_dir = PROJECT_ROOT / "data" / "processed" / pid
-    if processed_dir.is_dir():
-        return pid
+    from api.pairs import require_pair_id
 
-    # Check substring against existing processed folders
-    processed_base = PROJECT_ROOT / "data" / "processed"
-    if processed_base.is_dir():
-        for d in processed_base.iterdir():
-            if d.is_dir() and (d.name.lower() == pid or d.name.lower() in pid or pid in d.name.lower()):
-                return d.name
+    return require_pair_id(pair_id)
 
-    if pid in CRATER_PAIR_MAPPING:
-        return CRATER_PAIR_MAPPING[pid]
-    for k, v in CRATER_PAIR_MAPPING.items():
-        if k in pid:
-            return v
-    if (GT_DIR / f"{pair_id}_gt.json").exists():
-        return pair_id
-    # Default to realistic polar highland shadow pair
-    return "synth_004_polar_highland_extreme_shadow"
+
+def _catalog_crater(pair_id: str) -> Optional[Dict[str, Any]]:
+    """The catalog crater a resolved pair ID belongs to, if any."""
+    return next((c for c in CRATER_CATALOG if c["id"] == pair_id), None)
 
 
 def _load_real_keypoints(pair_id: str) -> List[KeypointMatch]:
@@ -795,38 +699,30 @@ def _load_real_keypoints(pair_id: str) -> List[KeypointMatch]:
 # ── Endpoints ──
 
 @router.get("/slz/{scene_id}", response_model=SLZDiagnostic)
-async def get_slz_diagnostics(scene_id: PairId):
-    """Retrieve Safe Landing Zone (SLZ) hazard evaluation for a scene."""
-    clean_id = scene_id.lower().strip()
+def get_slz_diagnostics(scene_id: PairId):
+    """Safe Landing Zone figures for a target, with their provenance in ``source``."""
     resolved = _resolve_pair_id(scene_id)
 
-    # 1. Check dedicated processed ground_truth.json first
     processed_gt = PROJECT_ROOT / "data" / "processed" / resolved / "ground_truth.json"
     if processed_gt.exists():
         try:
             with open(processed_gt, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if "slz" in data and isinstance(data["slz"], dict):
-                return SLZDiagnostic(**data["slz"])
-        except Exception as e:
-            logger.error("Failed to load custom SLZ diagnostics: %s", e)
+            if isinstance(data.get("slz"), dict):
+                slz = dict(data["slz"])
+                slz.setdefault("source", slz.pop("method", "image_gradient_heuristic"))
+                return SLZDiagnostic(**{k: v for k, v in slz.items() if k in SLZDiagnostic.model_fields})
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
+            logger.error("Failed to load SLZ diagnostics for %s: %s", resolved, e)
 
-    if clean_id in SLZ_DATABASE:
-        return SLZDiagnostic(**SLZ_DATABASE[clean_id])
-    for key, data in SLZ_DATABASE.items():
-        if key in clean_id or clean_id in key:
-            return SLZDiagnostic(**data)
+    if resolved in SLZ_DATABASE:
+        return SLZDiagnostic(**SLZ_DATABASE[resolved], source="curated_reference")
 
-    # Derive dynamic SLZ physics for any searched crater
-    crater_data = None
-    for c in CRATER_CATALOG:
-        if c["id"] == clean_id or clean_id in c["id"] or c["id"] in clean_id:
-            crater_data = c
-            break
-    if not crater_data:
-        crater_data = _synthesize_crater_from_query(clean_id)
+    crater = _catalog_crater(resolved)
+    if crater is None:
+        raise HTTPException(status_code=404, detail=f"No landing-zone data for '{scene_id}'")
 
-    slope = crater_data["floor_inclination_deg"]
+    slope = crater["floor_inclination_deg"]
     slope_pass = round(max(0.35, min(0.99, 1.0 - (slope / 18.0))), 3)
     boulder_clear = round(max(1.2, 5.0 - (slope * 0.25)), 1)
     boulder_pass = round(max(0.40, min(0.99, 1.0 - (slope / 22.0))), 3)
@@ -845,35 +741,33 @@ async def get_slz_diagnostics(scene_id: PairId):
         terrain_roughness_cm=round(10.0 + slope * 2.1, 1),
         crater_density_km2=round(max(1.0, 5.5 - slope * 0.15), 1),
         optimal_landing_site={
-            "lat": crater_data["lat"],
-            "lon": crater_data["lon"],
-            "elevation_m": round(crater_data["height"] * 0.001 - 1500, 1),
+            "lat": crater["lat"],
+            "lon": crater["lon"],
+            # No elevation model is loaded, so no elevation is reported.
+            "elevation_m": None,
             "hazard_probability": round(1.0 - (score / 100.0), 3),
-        }
+        },
+        source="catalog_slope_heuristic",
     )
 
 
 @router.get("/spectral/{scene_id}", response_model=SpectralData)
-async def get_spectral_data(scene_id: PairId):
-    """Retrieve 187-band IIRS hyperspectral curve and 3.0 µm OH/H2O absorption trough."""
-    clean_id = scene_id.lower().strip()
-    depth = 0.14
-    crater_data = None
-    for crater in CRATER_CATALOG:
-        if crater["id"] in clean_id or clean_id in crater["id"]:
-            crater_data = crater
-            depth = crater["water_absorption_depth_pct"] / 100.0
-            break
+def get_spectral_data(scene_id: PairId):
+    """Modelled 3 µm OH/H2O absorption profile for a catalog target.
 
-    if not crater_data:
-        crater_data = _synthesize_crater_from_query(clean_id)
-        depth = crater_data["water_absorption_depth_pct"] / 100.0
-
+    The curve is generated from the catalog's absorption depth
+    (``source: modelled_from_catalog``); it is not extracted from IIRS data.
+    """
+    resolved = _resolve_pair_id(scene_id)
+    crater = _catalog_crater(resolved)
+    if crater is None:
+        raise HTTPException(status_code=404, detail=f"No spectral model for '{scene_id}'")
+    depth = crater["water_absorption_depth_pct"] / 100.0
     return SpectralData(
-        pair_id=scene_id,
+        pair_id=resolved,
         sensor="IIRS",
-        band=187,
-        probe_coord=[crater_data["lon"], crater_data["lat"]],
+        band=crater.get("spectrometer_band", 187),
+        probe_coord=[crater["lon"], crater["lat"]],
         data=_generate_spectral_curve(depth),
         absorption_trough_wavelength=3.0,
         absorption_depth=depth,
@@ -888,28 +782,26 @@ def get_keypoints(pair_id: PairId):
 
 @router.get("/craters/", response_model=List[CraterDetail])
 async def list_craters(q: Optional[str] = None):
-    """Retrieve the full lunar crater catalog, with search filtering and dynamic synthesis for any query."""
+    """The crater catalog, optionally filtered by name, region or ID (empty list when nothing matches)."""
     if q and q.strip():
         term = q.strip().lower()
-        matches = [c for c in CRATER_CATALOG if term in c["name"].lower() or term in c["region"].lower() or term in c["id"]]
-        if matches:
-            return [CraterDetail(**c) for c in matches]
-        # Dynamically synthesize crater for arbitrary search query
-        synth = _synthesize_crater_from_query(q)
-        return [CraterDetail(**synth)]
+        return [
+            CraterDetail(**c)
+            for c in CRATER_CATALOG
+            if term in c["name"].lower() or term in c["region"].lower() or term in c["id"]
+        ]
     return [CraterDetail(**c) for c in CRATER_CATALOG]
 
 
 @router.get("/craters/{crater_id}", response_model=CraterDetail)
 async def get_crater(crater_id: PairId):
-    """Retrieve details for a specific crater, resolving any lunar query dynamically."""
-    clean_id = crater_id.lower().strip()
-    for c in CRATER_CATALOG:
-        if c["id"] == clean_id or c["id"] in clean_id or clean_id in c["id"]:
-            return CraterDetail(**c)
-    # Dynamically synthesize for any queried lunar crater
-    synth = _synthesize_crater_from_query(crater_id)
-    return CraterDetail(**synth)
+    """One catalog crater by ID (UI suffixes like "-site" are accepted)."""
+    from api.pairs import resolve_pair_id
+
+    crater = _catalog_crater(resolve_pair_id(crater_id) or "")
+    if crater is None:
+        raise HTTPException(status_code=404, detail=f"Crater '{crater_id}' is not in the catalog")
+    return CraterDetail(**crater)
 
 
 @router.get("/telemetry/{pair_id}", response_model=TelemetryDiagnostic)
@@ -920,7 +812,7 @@ def get_telemetry_diagnostics(pair_id: PairId):
     resolved = _resolve_pair_id(pair_id)
     record = load_pair_record(resolved)
     trans = record.get("transformation") or {}
-    crater = next((c for c in CRATER_CATALOG if c["id"] == resolved or resolved in c["id"]), None)
+    crater = _catalog_crater(resolved)
     gsd_m = 0.31 if crater and abs(crater["lat"]) > 60 else 0.5
     dx_px = trans.get("translation_dx_px")
     dy_px = trans.get("translation_dy_px")

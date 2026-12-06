@@ -52,7 +52,8 @@ def test_unhandled_errors_do_not_leak_internals(client):
     def boom():
         raise RuntimeError("secret internal detail")
 
-    app.include_router(router)
+    # Insert ahead of the SPA catch-all route (present when the dashboard is built).
+    app.router.routes[0:0] = router.routes
     try:
         res = client.get("/api/__boom", headers={"X-Request-ID": "trace-me"})
         assert res.status_code == 500

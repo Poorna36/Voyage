@@ -75,7 +75,15 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   // Optimal Touchdown Site
   const optLat = slz.optimalLandingSite?.lat ?? selectedScene.lat;
   const optLon = slz.optimalLandingSite?.lon ?? selectedScene.lon;
-  const optElevation = slz.optimalLandingSite?.elevationM ?? -1420;
+  const optElevation = slz.optimalLandingSite?.elevationM ?? null;
+  const SOURCE_LABELS: Record<string, string> = {
+    curated_reference: 'Curated reference values',
+    catalog_slope_heuristic: 'Heuristic from catalog slope',
+    image_gradient_heuristic: 'Heuristic from image gradients',
+    modelled_from_catalog: 'Modelled from catalog values',
+  };
+  const slzSource = slz.source ? SOURCE_LABELS[slz.source] ?? slz.source : 'Sample data';
+  const spectralSource = spectralData.source ? SOURCE_LABELS[spectralData.source] ?? spectralData.source : 'Sample data';
   const hazardProb = slz.optimalLandingSite?.hazardProbability ?? (1.0 - slz.overallSafetyScore / 100);
 
   // ── Scientific Export Format Generators ──
@@ -413,7 +421,9 @@ Estimated Scale Factor : ${fmt(scaleFactor, 3)}x
 Overall Safety Score   : ${slz.overallSafetyScore} / 100
 Mission Descent Verdict: ${slz.goNoGo}
 Recommended Touchdown  : [Lat: ${optLat.toFixed(4)}°, Lon: ${optLon.toFixed(4)}°]
-Elevation at Site      : ${optElevation} m
+Elevation at Site      : ${optElevation === null ? 'not available (no DEM loaded)' : `${optElevation} m`}
+SLZ figures            : ${slzSource} (not a DEM-based hazard analysis)
+Spectral profile       : ${spectralSource}
 Hazard Probability     : ${(hazardProb * 100).toFixed(1)}%
 Measured Slope         : ${slz.slopeDeg}° (Threshold: ${slz.slopeThresholdDeg}° | Pass: ${(slz.slopePassRate * 100).toFixed(1)}%)
 Boulder Clearance      : ${slz.boulderClearanceM} m (Threshold: ${slz.boulderThresholdM} m | Safe: ${(slz.boulderPassRate * 100).toFixed(1)}%)
@@ -690,7 +700,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
             </span>
           </div>
           <div className="text-[11px] text-white/60 font-semibold">100 Index Max</div>
-          <div className="text-[10px] text-white/40 font-sans">SLZ Safety Rating</div>
+          <div className="text-[10px] text-white/40 font-sans">SLZ Safety Rating · {slzSource}</div>
         </div>
 
         {/* Metric 5: IIRS Absorption */}
@@ -699,7 +709,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
             {(spectralData.absorptionDepth * 100).toFixed(1)}%
           </div>
           <div className="text-[11px] text-[#2997FF]/90 font-semibold">3.0 µm OH/H₂O</div>
-          <div className="text-[10px] text-white/40 font-sans">IIRS Spectral Depth</div>
+          <div className="text-[10px] text-white/40 font-sans">IIRS Spectral Depth · {spectralSource}</div>
         </div>
 
         {/* Metric 6: Spatial Coverage */}
@@ -926,7 +936,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
                 <span>Safe Landing Zone (SLZ) Hazard Diagnostics</span>
               </h2>
               <p className="text-xs text-white/50 mt-0.5">
-                Multi-criteria autonomous hazard evaluation for lunar descent & touchdown.
+                {slzSource}. Indicative only; not a DEM-based hazard analysis.
               </p>
             </div>
             <span className={`text-xs font-bold px-3 py-1 rounded-full border ${
@@ -950,7 +960,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
                 [{Math.abs(optLat).toFixed(4)}°{optLat >= 0 ? 'N' : 'S'}, {Math.abs(optLon).toFixed(4)}°{optLon >= 0 ? 'E' : 'W'}]
               </div>
               <span className="text-[11px] text-white/50">
-                Landing Ellipse: 2.5 km × 1.5 km · Elev: {optElevation}m
+                Landing Ellipse: 2.5 km × 1.5 km · Elev: {optElevation === null ? '—' : `${optElevation} m`}
               </span>
             </div>
 
@@ -1098,10 +1108,10 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2">
               <Zap size={18} className="text-[#2997FF]" />
-              <span>256-Band Hyperspectral Volatile Reflectance (Chandrayaan-2 IIRS)</span>
+              <span>3 µm OH/H₂O Absorption Profile (IIRS band range)</span>
             </h2>
             <p className="text-xs text-white/50 mt-0.5">
-              Diagnostic 3.0 µm OH/H₂O absorption signature across contiguous 0.8 – 5.0 µm SWIR bands.
+              {spectralSource}; not a spectrum extracted from IIRS data.
             </p>
           </div>
           <div className="flex items-center gap-2">

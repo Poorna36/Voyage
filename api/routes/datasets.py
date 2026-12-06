@@ -169,31 +169,13 @@ async def dataset_stats():
     )
 
 
-from api.routes.science import CRATER_PAIR_MAPPING
-from api.services.pair_generator import ensure_pair_assets
+from api.services.pair_generator import ensure_pair_assets  # noqa: E402
+
 
 def _resolve_pair_id(pair_id: str) -> str:
-    pid = pair_id.lower().strip()
-    p_dir = PROJECT_ROOT / "data" / "processed" / pid
-    if p_dir.is_dir():
-        return pid
+    from api.pairs import require_pair_id
 
-    # Check exact match or substring against existing processed folders
-    processed_base = PROJECT_ROOT / "data" / "processed"
-    if processed_base.is_dir():
-        for d in processed_base.iterdir():
-            if d.is_dir() and d.name.lower() == pid:
-                return d.name
-        for d in processed_base.iterdir():
-            if d.is_dir() and (d.name.lower() in pid or pid in d.name.lower()):
-                return d.name
-
-    if pid in CRATER_PAIR_MAPPING:
-        return CRATER_PAIR_MAPPING[pid]
-    for k, v in CRATER_PAIR_MAPPING.items():
-        if k in pid:
-            return v
-    return pid
+    return require_pair_id(pair_id)
 
 
 @router.get("/{pair_id}/image/{img_type}")

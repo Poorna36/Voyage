@@ -233,7 +233,15 @@ export function App() {
             goNoGo: slzData.go_no_go as any,
             terrainRoughnessCm: slzData.terrain_roughness_cm,
             craterDensityKm2: slzData.crater_density_km2,
-            optimalLandingSite: slzData.optimal_landing_site,
+            optimalLandingSite: slzData.optimal_landing_site
+              ? {
+                  lat: slzData.optimal_landing_site.lat,
+                  lon: slzData.optimal_landing_site.lon,
+                  elevationM: slzData.optimal_landing_site.elevation_m ?? null,
+                  hazardProbability: slzData.optimal_landing_site.hazard_probability,
+                }
+              : undefined,
+            source: slzData.source,
           });
         }
 
@@ -246,6 +254,7 @@ export function App() {
             data: spectralData.data,
             absorptionTroughWavelength: spectralData.absorption_trough_wavelength,
             absorptionDepth: spectralData.absorption_depth,
+            source: spectralData.source,
           });
         }
 
