@@ -181,13 +181,15 @@ export const AddFilesModal: React.FC<AddFilesModalProps> = ({
           const newScene: ScenePreset = {
             id: res.pair_id,
             name: res.name || res.pair_id.replace(/_/g, ' ').toUpperCase(),
-            lat: res.pair?.latitude_center_deg ?? -70.0,
-            lon: res.pair?.longitude_center_deg ?? 35.0,
+            // Globe placeholder when the upload had no footprint (locationKnown = false)
+            lat: res.pair?.latitude_center_deg ?? 0,
+            lon: res.pair?.longitude_center_deg ?? 0,
+            locationKnown: res.pair?.latitude_center_deg != null,
             height: 80000,
-            terrainClass: (res.pair?.terrain_class as any) ?? 'polar_highland',
-            solarIncidenceDeg: 66.0,
-            solarAzimuthDeg: 175.0,
-            gsdM: sensor === 'OHRC' ? 0.31 : 0.50,
+            terrainClass: res.pair?.terrain_class ?? undefined,
+            solarIncidenceDeg: res.pair?.src?.solar_incidence_deg ?? undefined,
+            solarAzimuthDeg: res.pair?.src?.solar_azimuth_deg ?? undefined,
+            gsdM: res.pair?.src?.gsd_m ?? undefined,
             description: `User-ingested mission pair (${selectedFiles.length} files, verified ${sensor})`,
           };
 

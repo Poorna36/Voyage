@@ -59,7 +59,7 @@ class PairSummary(BaseModel):
     pair_id: str
     src: FootprintSource
     ref: FootprintReference
-    overlap_fraction: float
+    overlap_fraction: Optional[float] = None
     terrain_class: Optional[str] = None
     latitude_center_deg: Optional[float] = None
     longitude_center_deg: Optional[float] = None
@@ -122,7 +122,7 @@ async def list_pairs():
                     type=pair["ref"].get("type", "UNKNOWN"),
                     footprint_ll=pair["ref"].get("footprint_ll"),
                 ),
-                overlap_fraction=pair.get("overlap_fraction", 0.0),
+                overlap_fraction=pair.get("overlap_fraction"),
                 terrain_class=pair.get("terrain_class"),
                 latitude_center_deg=pair.get("latitude_center_deg"),
                 longitude_center_deg=pair.get("longitude_center_deg"),
@@ -413,10 +413,10 @@ def _compute_real_registration_and_slz(
     pair_dir: Path,
     pair_id: str,
     sensor: str = "OHRC",
-    lat: float = -70.0,
-    lon: float = 35.0,
-    solar_inc: float = 68.2,
-    solar_az: float = 178.5,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    solar_inc: Optional[float] = None,
+    solar_az: Optional[float] = None,
     gsd_m: float = 0.31,
 ) -> Dict[str, Any]:
     """
@@ -496,9 +496,8 @@ def _compute_real_registration_and_slz(
     score = round(((slope_pass_rate * 60.0) + (boulder_pass_rate * 40.0)), 1)
     go_no_go = "GO" if score >= 75.0 else ("MARGINAL" if score >= 50.0 else "NO-GO")
 
-    # Touchdown offset within surveyed bounds
-    opt_lat = round(lat + (dx_px * gsd_m / 111320.0), 4)
-    opt_lon = round(lon + (dy_px * gsd_m / (111320.0 * max(0.01, np.cos(np.radians(lat))))), 4)
+    # The only location we know is the scene centre from the label footprint
+    # (None when the upload had no footprint). No elevation model is loaded.
 
     slz_record = {
         "slope_deg": mean_slope,
@@ -512,11 +511,11 @@ def _compute_real_registration_and_slz(
         "terrain_roughness_cm": round(12.0 + mean_slope * 1.8, 1),
         "crater_density_km2": round(max(0.8, 4.5 - mean_slope * 0.12), 2),
         "optimal_landing_site": {
-            "lat": opt_lat,
-            "lon": opt_lon,
-            "elevation_m": round(-1200.0 + (dx_px * 2.5), 1),
+            "lat": lat,
+            "lon": lon,
+            "elevation_m": None,
             "hazard_probability": round(1.0 - (score / 100.0), 3),
-        }
+        },
     }
 
     # Image-derived terrain heuristics (gradient slope proxy, Laplacian
@@ -772,8 +771,8 @@ def upload_dataset_files(
     parsed_meta = None
     center_lat: Optional[float] = None
     center_lon: Optional[float] = None
-    solar_inc = 68.2
-    solar_az = 178.5
+    solar_inc: Optional[float] = None
+    solar_az: Optional[float] = None
     gsd_m: Optional[float] = None
     detected_sensor: Optional[str] = None
     detected_product_id = None
@@ -865,16 +864,15 @@ def upload_dataset_files(
     # Resolve effective sensor: prefer detected from files, fall back to user hint, then OHRC default
     effective_sensor = detected_sensor or (sensor.strip() if sensor else None) or "OHRC"
 
-    # GSD: if not extracted from metadata, derive from sensor type as last resort
+    # GSD: if not extracted from metadata, use the sensor's nominal GSD and say so
+    gsd_source = "metadata"
     if gsd_m is None:
         gsd_m = 0.31 if "OHRC" in effective_sensor.upper() else (5.0 if "TMC" in effective_sensor.upper() else 80.0)
+        gsd_source = "nominal_for_sensor"
 
-    # Coordinates: if still None (no XML/HTML with footprint found), use sensor-zone center defaults
-    # These defaults are only for UI display; they do NOT represent actual geo-accuracy
+    # Coordinates come only from a label footprint; without one they stay unknown.
     if center_lat is None:
-        center_lat = -84.5 if "OHRC" in effective_sensor.upper() else -12.4
-        center_lon = 0.0
-        logger.info("No footprint found in metadata — using sensor-zone default coords for display")
+        logger.info("No footprint in uploaded metadata; location is unknown")
 
     # 3. Process image rasters into src.jpg and ref.jpg with structured naming
     src_target = pair_dir / "src.jpg"
@@ -978,18 +976,20 @@ def upload_dataset_files(
             "gsd_m": gsd_m,
             "solar_incidence_deg": solar_inc,
             "solar_azimuth_deg": solar_az,
-            "utc": parsed_meta.utc if parsed_meta else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "gsd_source": gsd_source,
+            "utc": parsed_meta.utc if parsed_meta else None,
         },
         "ref": {
             "type": "LRO_NAC",
             "product_id": f"lro_nac_ref_{pair_id}",
             "gsd_m": 0.50,
         },
-        "overlap_fraction": 0.94,
-        "terrain_class": "polar_highland" if abs(center_lat) > 65 else "highland",
+        "overlap_fraction": None,
+        "terrain_class": None if center_lat is None else ("polar_highland" if abs(center_lat) > 65 else "highland"),
         "latitude_center_deg": center_lat,
         "longitude_center_deg": center_lon,
-        "crater_density_per_km2": gt_results.get("slz", {}).get("crater_density_km2", 3.4),
+        "location_known": center_lat is not None,
+        "crater_density_per_km2": None,
         "split": "upload",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }

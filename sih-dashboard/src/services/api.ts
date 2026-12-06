@@ -77,7 +77,7 @@ export interface PairSummary {
   pair_id: string;
   src: FootprintSource;
   ref: FootprintReference;
-  overlap_fraction: number;
+  overlap_fraction: number | null;
   terrain_class?: string;
   latitude_center_deg?: number;
   longitude_center_deg?: number;

@@ -30,6 +30,8 @@ export interface ScenePreset {
   name: string;
   lat: number;
   lon: number;
+  /** false when the data carried no footprint: lat/lon are then only a globe placeholder */
+  locationKnown?: boolean;
   height: number; // camera altitude in meters
   terrainClass?: TerrainClass;
   craterDensity?: number;
