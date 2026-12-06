@@ -258,8 +258,8 @@ export const MoonWorkbenchOverlay: React.FC<MoonWorkbenchOverlayProps> = ({
         </button>
       </div>
 
-      {/* ── 3b. MIDDLE-RIGHT: PIPELINE LIVE STATUS READOUT ── */}
-      <div className="absolute right-5 top-1/2 -translate-y-1/2 pointer-events-auto z-20 flex flex-col items-end gap-2.5">
+      {/* ── 3b. MIDDLE-RIGHT: PIPELINE LIVE STATUS READOUT (globe view only; it would cover the 2D/Findings toolbars) ── */}
+      <div className={`absolute right-5 top-1/2 -translate-y-1/2 pointer-events-auto z-20 flex-col items-end gap-2.5 ${activeTab === '3d' ? 'flex' : 'hidden'}`}>
         <div className="flex items-center gap-2 bg-black/75 hover:bg-black/85 backdrop-blur-2xl border border-white/15 px-3.5 py-2 rounded-full shadow-[0_8px_32px_rgba(0,0,0,0.6)] font-mono text-xs text-white/80 transition-all">
           <span className={`w-2 h-2 rounded-full ${isBackendOnline ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)] animate-pulse' : 'bg-amber-400'}`} />
           <span>Pipeline: <strong className="text-white">{isDone ? 'Registered' : isRunning ? 'Processing' : 'Ready'}</strong></span>
