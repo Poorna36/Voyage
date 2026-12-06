@@ -261,7 +261,9 @@ export const EngineInspector: React.FC<EngineInspectorProps> = ({
                   <span>Adaptive MSM Meta-Selector</span>
                 </div>
                 <div className="text-[10px] text-white/50 mt-0.5">
-                  Trained Gradient Boosting model (models/msm_v1.pkl)
+                  {options.adaptiveMsm
+                    ? 'On: models/msm_v1.pkl routes each run (overrides the matcher below)'
+                    : 'Off: runs the matcher selected below'}
                 </div>
               </div>
               <button

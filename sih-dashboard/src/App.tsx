@@ -365,7 +365,8 @@ export function App() {
       try {
         await runPipelineOnPair({
           pair_id: selectedScene.id,
-          matcher: options.activeMatcher,
+          // With Adaptive MSM on, the backend's Matcher Selection Model picks the matcher.
+          matcher: options.adaptiveMsm ? 'auto' : options.activeMatcher,
           options: {
             percentile_clipping: options.percentileClipping,
             clahe: options.clahe,
