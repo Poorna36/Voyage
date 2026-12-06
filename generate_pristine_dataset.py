@@ -12,13 +12,12 @@ Each target pair includes:
 - Updates data/pairs/manifest.jsonl with rich PDS-4 metadata
 """
 
-import os
 import json
 import random
 import glob
 from pathlib import Path
 import numpy as np
-from PIL import Image, ImageEnhance, ImageFilter
+from PIL import Image, ImageEnhance
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "data"

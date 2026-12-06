@@ -30,10 +30,7 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import shutil
-import tempfile
-import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -254,7 +251,6 @@ def query_ode_nac(
 
     # Pick first product with a download URL
     download_url = None
-    product_name = None
     for prod in products:
         try:
             # ODE response structure: Product > Product_files > Product_file > URL
@@ -265,7 +261,6 @@ def query_ode_nac(
                 url_val = f.get("URL", "")
                 if url_val.endswith((".tif", ".TIF", ".jp2", ".JP2", ".img", ".IMG")):
                     download_url = url_val
-                    product_name = prod.get("pds_archive_path", "nac_download")
                     break
             if download_url:
                 break

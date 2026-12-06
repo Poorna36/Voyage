@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-from typing import Optional, Tuple
+from typing import Optional
 
 
 def compute_ssim(

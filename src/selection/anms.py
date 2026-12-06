@@ -14,7 +14,7 @@ Validation criterion (VALIDATION.md T05):
 """
 from __future__ import annotations
 
-from typing import List, Tuple, Union
+from typing import List, Tuple
 
 import numpy as np
 

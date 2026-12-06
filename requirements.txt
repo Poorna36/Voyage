@@ -32,13 +32,16 @@ ultralytics>=8.3.0
 kornia>=0.7.0
 kornia-rs>=0.1.9
 
+# Matcher Selection Model (models/msm_v1.pkl was pickled with scikit-learn 1.9)
+scikit-learn>=1.9,<1.10
+lightgbm>=4.0
+
 # Robust Estimation & Registration
 pydegensac>=0.1.2
 
 # Progress & Utilities
 tqdm>=4.65.0
 requests>=2.30.0
-pytest>=7.0.0
 
 # Neural Matchers (LightGlue)
 # Can also be installed directly via: pip install git+https://github.com/cvg/LightGlue.git

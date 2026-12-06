@@ -21,13 +21,13 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from api.manifest import find_pair
 from api.security import BodyId, PairId
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-MANIFEST_PATH = PROJECT_ROOT / "data" / "pairs" / "manifest.jsonl"
 RESULTS_DIR = PROJECT_ROOT / "results"
 
 
@@ -155,19 +155,10 @@ def _load_pair(pair_id: str) -> Optional[Dict[str, Any]]:
     if clean_id in CRATER_PRESETS:
         return CRATER_PRESETS[clean_id]
 
-    # 2. Check manifest.jsonl
-    if MANIFEST_PATH.exists():
-        with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    pair = json.loads(line)
-                    if pair.get("pair_id") == pair_id or pair.get("pair_id", "").lower() == clean_id:
-                        return pair
-                except json.JSONDecodeError:
-                    continue
+    # 2. Curated or uploaded pair manifest
+    pair = find_pair(clean_id)
+    if pair is not None:
+        return pair
 
     # 3. Check processed folders in data/processed
     p_dir = PROJECT_ROOT / "data" / "processed" / clean_id

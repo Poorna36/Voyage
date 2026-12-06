@@ -26,7 +26,7 @@ import math
 import pickle
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
 from src.selector.features import MSMFeatureVector, vectorize_features
@@ -233,7 +233,6 @@ class MatcherSelector:
         second_idx = int(ranked_indices[1])
 
         p_max = float(probs[best_idx])
-        p_second = float(probs[second_idx])
 
         selected_matcher = INDEX_TO_MATCHER[best_idx]
         fallback_matcher = INDEX_TO_MATCHER[second_idx]

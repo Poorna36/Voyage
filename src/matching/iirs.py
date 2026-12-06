@@ -31,9 +31,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -45,7 +44,7 @@ try:
 except ImportError:
     _CV2_AVAILABLE = False
 
-from .base import BaseMatcher, MatchResult
+from .base import MatchResult
 from .sift import SIFTMatcher
 from ..selection.spatial import (
     confidence_filter,

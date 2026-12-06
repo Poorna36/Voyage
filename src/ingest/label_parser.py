@@ -40,10 +40,9 @@ try:  # Labels can come from user uploads: parse them without entity expansion.
     from defusedxml.ElementTree import parse as _safe_parse
 except ImportError:  # pragma: no cover - defusedxml is in requirements.txt
     _safe_parse = ET.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
-from pathlib import Path as _Path
 
 logger = logging.getLogger(__name__)
 
@@ -350,8 +349,6 @@ def parse_pds4_label(xml_path: str) -> ProductMeta:
 
     # --- Build cub_path (product is adjacent to xml, different extension) ---
     # For IIRS: .qub (no .cub — isisimport produces .cub from .qub or .img)
-    img_ext = ".qub" if sensor == "IIRS" else ".img"
-    src_data_path = p.with_suffix(img_ext)
     # cub_path is set to eventual ISIS output location; isisimport is called separately
     cub_path = str(p.with_suffix(".cub"))
 
@@ -412,8 +409,6 @@ def _extract_solar_incidence(root: ET.Element, product_id: str) -> float:
     if alt_el is not None and alt_el.text:
         try:
             alt_km = float(alt_el.text.strip())
-            import math
-            R_moon_km = 1737.4
             # At nadir, the solar incidence depends on the sub-solar point, not altitude.
             # Use a canonical mid-mission value derived from IIRS ops: 35° ± 10°
             # (This is consistent with Chandrayaan-2 equatorial orbit illumination geometry)

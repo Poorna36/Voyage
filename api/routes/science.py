@@ -7,14 +7,13 @@ Serves lunar scientific datasets:
 - 2D Keypoint correspondence and homography diagnostics
 - Lunar crater physical catalog & PSR status
 """
-import io
 import json
 import math
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
 
 from api.security import PairId

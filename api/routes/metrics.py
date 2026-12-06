@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from api.manifest import load_pairs
 from api.security import PairId
 
 logger = logging.getLogger(__name__)
@@ -21,7 +22,6 @@ router = APIRouter(prefix="/api/metrics", tags=["metrics"])
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 RESULTS_DIR = PROJECT_ROOT / "results"
-MANIFEST_PATH = PROJECT_ROOT / "data" / "pairs" / "manifest.jsonl"
 GT_DIR = PROJECT_ROOT / "data" / "metadata" / "gt"
 
 
@@ -48,19 +48,8 @@ class MatchMetrics(BaseModel):
 
 
 def _load_manifest() -> List[Dict[str, Any]]:
-    """Load all pairs from the JSONL manifest."""
-    if not MANIFEST_PATH.exists():
-        return []
-    pairs = []
-    with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                try:
-                    pairs.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-    return pairs
+    """Load curated and uploaded pairs."""
+    return load_pairs()
 
 
 def _load_result(pair_id: str) -> Optional[Dict[str, Any]]:
