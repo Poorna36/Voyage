@@ -6,6 +6,8 @@
  * they return null and the calling hooks fall back to mock data.
  */
 
+import type { MatcherParameters } from '../types';
+
 export const API_BASE = (
   import.meta.env.VITE_API_BASE_URL !== undefined && import.meta.env.VITE_API_BASE_URL !== ''
     ? import.meta.env.VITE_API_BASE_URL
@@ -132,21 +134,6 @@ export interface PipelineResult {
   timestamp: string;
 }
 
-export interface MatcherConfig {
-  enabled?: boolean;
-  [key: string]: unknown;
-}
-
-export interface MatchersConfig {
-  sift?: MatcherConfig;
-  rift2?: MatcherConfig;
-  lnift?: MatcherConfig;
-  lightglue?: MatcherConfig;
-  crater?: MatcherConfig;
-  arbitration?: Record<string, unknown>;
-  selection?: Record<string, unknown>;
-}
-
 
 // ── API Methods ──
 
@@ -269,19 +256,39 @@ export async function getPipelineHistory(): Promise<PipelineResult[] | null> {
 }
 
 /** Get matcher configuration */
-export async function getMatchersConfig(): Promise<MatchersConfig | null> {
-  return apiFetch<MatchersConfig>('/api/config/matchers');
+export interface MatcherParamsResponse {
+  values: MatcherParameters;
+  schema: { matcher: string; name: string; label: string; type: string; min: number | null; max: number | null }[];
+  available_crater_weights: string[];
+  has_overrides: boolean;
 }
 
-/** Update and persist matcher configuration */
-export async function updateMatchersConfig(config: MatchersConfig): Promise<Record<string, unknown> | null> {
-  return apiFetch<Record<string, unknown>>('/api/config/matchers', {
-    method: 'POST',
-    body: JSON.stringify(config),
-  });
+export async function getMatcherParams(): Promise<MatcherParamsResponse | null> {
+  return apiFetch<MatcherParamsResponse>('/api/config/matcher-params');
 }
 
-/** Get all configs merged */
+/** Save (or reset) tunable parameters. Needs the server's API key; returns an error message on failure. */
+export async function saveMatcherParams(
+  values: MatcherParameters,
+  apiKey: string,
+  reset = false,
+): Promise<{ data: MatcherParamsResponse | null; error: string | null }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/config/matcher-params${reset ? '/reset' : ''}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
+      body: reset ? undefined : JSON.stringify(values),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { data: null, error: (body && body.detail) || `Server responded ${res.status}` };
+    }
+    return { data: body as MatcherParamsResponse, error: null };
+  } catch (err) {
+    return { data: null, error: err instanceof Error ? err.message : 'Backend unreachable' };
+  }
+}
+
 export async function getAllConfigs(): Promise<Record<string, unknown> | null> {
   return apiFetch<Record<string, unknown>>('/api/config/all');
 }

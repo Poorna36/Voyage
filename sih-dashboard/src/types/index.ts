@@ -217,23 +217,9 @@ export const PIPELINE_STAGE_LABELS: Record<string, string> = {
 };
 
 export interface MatcherParameters {
-  sift: {
-    n_features: number;
-    ratio_thresh: number;
-    contrast_threshold?: number;
-  };
-  rift2: {
-    n_scale: number;
-    n_orient: number;
-  };
-  lnift: {
-    patch_size: number;
-  };
-  lightglue: {
-    max_num_keypoints: number;
-  };
-  crater: {
-    model_path: string;
-    min_diameter_px: number;
-  };
+  sift: { lowe_ratio: number; keypoint_budget: number };
+  rift2: { num_scales: number; num_orientations: number; keypoint_budget: number };
+  lnift: { keypoint_budget: number };
+  lightglue: { max_keypoints: number };
+  crater: { density_gate: number; min_crater_diameter_px: number; yolo_weights: string | null };
 }

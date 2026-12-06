@@ -75,23 +75,26 @@ def test_cors_does_not_reflect_arbitrary_origins(client):
 
 def test_config_write_disabled_without_key(client, settings_env):
     settings_env(VOYAGE_API_KEY="")
-    res = client.post("/api/config/matchers", json={"sift": {"enabled": True}})
+    res = client.post("/api/config/matcher-params", json={"sift": {"lowe_ratio": 0.8}})
     assert res.status_code == 403
 
 
-def test_config_write_requires_matching_key(client, settings_env, tmp_path, monkeypatch):
-    from api.routes import config as config_routes
+def test_raw_yaml_overwrite_endpoint_is_gone(client):
+    assert client.post("/api/config/matchers", json={"sift": {}}).status_code == 405
 
-    monkeypatch.setattr(config_routes, "CONFIGS_DIR", tmp_path)
+
+def test_config_write_requires_matching_key(client, settings_env, tmp_path, monkeypatch):
+    from api.services import matcher_config
+
+    monkeypatch.setattr(matcher_config, "OVERRIDES_PATH", tmp_path / "matchers.local.yaml")
     settings_env(VOYAGE_API_KEY="s3cret")
-    body = {"sift": {"enabled": True}}
-    assert client.post("/api/config/matchers", json=body).status_code == 401
-    assert client.post("/api/config/matchers", json=body, headers={"X-API-Key": "nope"}).status_code == 401
-    res = client.post("/api/config/matchers", json=body, headers={"X-API-Key": "s3cret"})
+    body = {"sift": {"lowe_ratio": 0.8}}
+    assert client.post("/api/config/matcher-params", json=body).status_code == 401
+    wrong = client.post("/api/config/matcher-params", json=body, headers={"X-API-Key": "nope"})
+    assert wrong.status_code == 401
+    res = client.post("/api/config/matcher-params", json=body, headers={"X-API-Key": "s3cret"})
     assert res.status_code == 200
-    assert (tmp_path / "matchers.yaml").read_text().startswith("sift:")
-    bad = client.post("/api/config/matchers", json={"sift": 3}, headers={"X-API-Key": "s3cret"})
-    assert bad.status_code == 422
+    assert res.json()["values"]["sift"]["lowe_ratio"] == 0.8
 
 
 def test_pipeline_run_rejects_unknown_matcher(client):

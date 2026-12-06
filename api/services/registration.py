@@ -64,16 +64,25 @@ def _matcher_factory(matcher_id: str) -> Callable[[], Any]:
     raise ValueError(f"Unknown matcher {matcher_id!r}")
 
 
-_instances: Dict[str, Any] = {}
+_instances: Dict[tuple, Any] = {}
 _instances_lock = threading.Lock()
 
 
 def get_matcher(matcher_id: str) -> Any:
-    """Return a cached matcher instance (LightGlue loads weights once)."""
+    """Return a matcher built from the current matcher config.
+
+    Instances are cached (LightGlue loads its weights once) and rebuilt
+    whenever configs/matchers.yaml or its overrides change.
+    """
+    from api.services.matcher_config import config_fingerprint, matcher_kwargs
+
+    key = (matcher_id, config_fingerprint())
     with _instances_lock:
-        if matcher_id not in _instances:
-            _instances[matcher_id] = _matcher_factory(matcher_id)()
-        return _instances[matcher_id]
+        if key not in _instances:
+            for stale in [k for k in _instances if k[0] == matcher_id]:
+                del _instances[stale]
+            _instances[key] = _matcher_factory(matcher_id)(matcher_kwargs(matcher_id))
+        return _instances[key]
 
 
 @dataclass

@@ -116,7 +116,7 @@ export function App() {
     craters,
     backendPairs,
     datasetStats,
-    matcherConfig,
+    matcherParams: backendMatcherParams,
     lastPipelineResult,
     saveMatcherConfig,
     runPipelineOnPair,
@@ -338,18 +338,19 @@ export function App() {
   });
 
   const [matcherParams, setMatcherParams] = useState<MatcherParameters>({
-    sift: { n_features: 2000, ratio_thresh: 0.75 },
-    rift2: { n_scale: 4, n_orient: 6 },
-    lnift: { patch_size: 32 },
-    lightglue: { max_num_keypoints: 2048 },
-    crater: { model_path: 'models/crater_real_best.pt', min_diameter_px: 8 },
+    sift: { lowe_ratio: 0.75, keypoint_budget: 2000 },
+    rift2: { num_scales: 4, num_orientations: 6, keypoint_budget: 1500 },
+    lnift: { keypoint_budget: 1500 },
+    lightglue: { max_keypoints: 2048 },
+    crater: { density_gate: 3.0, min_crater_diameter_px: 8, yolo_weights: null },
   });
 
+  // Adopt the server's current values whenever they are (re)loaded or saved.
   useEffect(() => {
-    if (matcherConfig) {
-      setMatcherParams(matcherConfig as unknown as MatcherParameters);
+    if (backendMatcherParams) {
+      setMatcherParams(backendMatcherParams.values);
     }
-  }, [matcherConfig]);
+  }, [backendMatcherParams]);
 
   // Pipeline execution handler calling backend runPipelineOnPair
   const handleRunPipeline = async () => {
@@ -598,6 +599,8 @@ export function App() {
               matcherParams={matcherParams}
               onUpdateMatcherParams={setMatcherParams}
               onSaveMatcherConfig={saveMatcherConfig}
+              availableCraterWeights={backendMatcherParams?.available_crater_weights ?? []}
+              hasOverrides={backendMatcherParams?.has_overrides ?? false}
               pairs={backendPairs}
               stats={datasetStats}
               selectedPairId={selectedScene.id}
