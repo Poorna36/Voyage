@@ -7,7 +7,6 @@ are kept in memory for ``/status`` and ``/history``.
 """
 from __future__ import annotations
 
-import json
 import logging
 from collections import OrderedDict
 import time
@@ -144,76 +143,42 @@ CRATER_PRESETS: Dict[str, Dict[str, Any]] = {
 }
 
 def _load_pair(pair_id: str) -> Optional[Dict[str, Any]]:
-    """Find a pair in the manifest by pair_id, falling back to processed data, crater catalog, or dynamic synthesis."""
+    """Metadata for a resolved pair: preset, manifest, catalog crater, or a bare processed pair."""
+    from api.routes.science import CRATER_CATALOG
+
     clean_id = pair_id.lower().strip()
 
-    # 1. Direct match in crater presets
     if clean_id in CRATER_PRESETS:
         return CRATER_PRESETS[clean_id]
 
-    # 2. Curated or uploaded pair manifest
     pair = find_pair(clean_id)
     if pair is not None:
         return pair
 
-    # 3. Check processed folders in data/processed
-    p_dir = PROJECT_ROOT / "data" / "processed" / clean_id
-    if p_dir.is_dir():
-        gt_file = p_dir / "ground_truth.json"
-        gt_data = {}
-        if gt_file.exists():
-            try:
-                with open(gt_file, "r", encoding="utf-8") as gf:
-                    gt_data = json.load(gf)
-            except Exception:
-                pass
-        return {
-            "pair_id": clean_id,
-            "name": clean_id.replace("_", " ").title(),
-            "src": {"sensor": "OHRC", "product_id": f"ch2_ohr_ncp_{clean_id}", "gsd_m": 0.31, "solar_incidence_deg": 65.0, "solar_azimuth_deg": 180.0},
-            "ref": {"type": "NAC", "product_id": f"lro_nac_{clean_id}", "gsd_m": 0.50},
-            "overlap_fraction": 0.94,
-            "terrain_class": "polar_highland" if "polar" in clean_id else "highland",
-            "latitude_center_deg": -70.0,
-            "longitude_center_deg": 40.0,
-            "crater_density_per_km2": 3.8,
-            "ground_truth": gt_data,
-        }
-
-    # 4. Fuzzy match in crater presets (e.g. 'crater_tycho' -> 'tycho')
-    for key, val in CRATER_PRESETS.items():
-        if key in clean_id or clean_id in key:
-            return val
-
-    # 5. Check CRATER_CATALOG from science.py
-    from api.routes.science import CRATER_CATALOG, _synthesize_crater_from_query
     for c in CRATER_CATALOG:
-        if c["id"] == clean_id or c["id"] in clean_id or clean_id in c["id"]:
+        if c["id"] == clean_id:
+            polar = abs(c["lat"]) > 65
             return {
                 "pair_id": c["id"],
                 "name": c["name"],
-                "src": {"sensor": "OHRC", "product_id": f"ch2_ohr_ncp_{c['id']}", "gsd_m": 0.31 if abs(c["lat"]) > 60 else 0.50, "solar_incidence_deg": c["solar_incidence_deg"], "solar_azimuth_deg": c["solar_azimuth_deg"]},
-                "ref": {"type": "NAC", "product_id": f"lro_nac_{c['id']}", "gsd_m": 0.50},
-                "overlap_fraction": 0.93,
-                "terrain_class": "polar_highland" if abs(c["lat"]) > 65 else ("highland" if "highland" in c.get("region", "").lower() else "mare"),
+                "src": {
+                    "sensor": "OHRC",
+                    "gsd_m": 0.31 if abs(c["lat"]) > 60 else 0.50,
+                    "solar_incidence_deg": c["solar_incidence_deg"],
+                    "solar_azimuth_deg": c["solar_azimuth_deg"],
+                },
+                "ref": {"type": "NAC", "gsd_m": 0.50},
+                "terrain_class": "polar_highland" if polar else ("highland" if "highland" in c.get("region", "").lower() else "mare"),
                 "latitude_center_deg": c["lat"],
                 "longitude_center_deg": c["lon"],
-                "crater_density_per_km2": round(max(1.0, 5.5 - c["floor_inclination_deg"] * 0.15), 2),
             }
 
-    # 6. Dynamically synthesize for any arbitrary queried lunar coordinates or crater
-    synth = _synthesize_crater_from_query(clean_id)
-    return {
-        "pair_id": synth["id"],
-        "name": synth["name"],
-        "src": {"sensor": "OHRC", "product_id": f"ch2_ohr_ncp_{synth['id']}", "gsd_m": 0.35, "solar_incidence_deg": synth["solar_incidence_deg"], "solar_azimuth_deg": 180.0},
-        "ref": {"type": "NAC", "product_id": f"lro_nac_{synth['id']}", "gsd_m": 0.50},
-        "overlap_fraction": 0.90,
-        "terrain_class": "polar_highland" if abs(synth["lat"]) > 65 else "highland",
-        "latitude_center_deg": synth["lat"],
-        "longitude_center_deg": synth["lon"],
-        "crater_density_per_km2": 3.2,
-    }
+    # A generated or uploaded pair without manifest metadata: no invented
+    # coordinates or sensor geometry.
+    if (PROJECT_ROOT / "data" / "processed" / clean_id).is_dir():
+        return {"pair_id": clean_id, "name": clean_id.replace("_", " ").title(), "src": {}, "ref": {}}
+
+    return None
 
 
 @router.post("/run", response_model=PipelineResult)
@@ -231,7 +196,7 @@ def run_pipeline(request: PipelineRunRequest):
     import cv2
     import numpy as np
 
-    from api.routes.science import _resolve_pair_id
+    from api.pairs import resolve_pair_id
     from api.services.pair_generator import (
         PROCESSED_DIR,
         benchmark_entry,
@@ -243,7 +208,8 @@ def run_pipeline(request: PipelineRunRequest):
     from api.services.registration import register
 
     start_time = time.perf_counter()
-    pair = _load_pair(request.pair_id)
+    resolved = resolve_pair_id(request.pair_id)
+    pair = _load_pair(resolved) if resolved else None
     if pair is None:
         raise HTTPException(status_code=404, detail=f"Pair '{request.pair_id}' not found")
 
@@ -252,7 +218,6 @@ def run_pipeline(request: PipelineRunRequest):
     stage_times: Dict[str, float] = {}
 
     t = time.perf_counter()
-    resolved = _resolve_pair_id(request.pair_id)
     record = load_pair_record(resolved)
     pair_dir = PROCESSED_DIR / resolved
     src = cv2.imread(str(pair_dir / "src.jpg"), cv2.IMREAD_GRAYSCALE)

@@ -172,12 +172,13 @@ export interface BackendSLZDiagnostic {
   boulder_pass_rate: number;
   overall_safety_score: number;
   go_no_go: 'GO' | 'NO-GO' | 'MARGINAL';
+  source?: string;
   terrain_roughness_cm?: number;
   crater_density_km2?: number;
   optimal_landing_site?: {
     lat: number;
     lon: number;
-    elevation_m?: number;
+    elevation_m?: number | null;
     hazard_probability?: number;
   };
 }
@@ -190,6 +191,7 @@ export interface BackendSpectralData {
   data: Array<{ wavelength: number; reflectance: number }>;
   absorption_trough_wavelength: number;
   absorption_depth: number;
+  source?: string;
 }
 
 export interface BackendKeypointMatch {
