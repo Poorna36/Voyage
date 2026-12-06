@@ -108,7 +108,7 @@ def main():
     img1_path = sample_dir / "img1_highlands.jpg"
     img2_path = sample_dir / "img2_copernicus.png"
     
-    out_dir = env_config.REPO_ROOT / "real_dataset"
+    out_dir = env_config.KIT_DIR / "real_dataset"
     out_dir.mkdir(parents=True, exist_ok=True)
     
     total_tiles = 0

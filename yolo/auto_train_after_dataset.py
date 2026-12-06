@@ -18,8 +18,9 @@ from pathlib import Path
 
 
 def main() -> None:
-    repo_root = Path(__file__).resolve().parent
-    dataset_yaml = repo_root / "dataset" / "data.yaml"
+    kit_dir = Path(__file__).resolve().parent
+    repo_root = kit_dir.parent
+    dataset_yaml = kit_dir / "dataset" / "data.yaml"
 
     print("=" * 70)
     print("[INFO] AUTOMATIC YOLOV8 LUNAR CRATER TRAINING RUNNER")
@@ -30,7 +31,7 @@ def main() -> None:
 
     export_path = repo_root / "models" / "crater_yolov9.pt"
 
-    prior_checkpoint = repo_root / "runs" / "crater_train" / "yolov9_crater_v1" / "weights" / "last.pt"
+    prior_checkpoint = kit_dir / "runs" / "crater_train" / "yolov9_crater_v1" / "weights" / "last.pt"
     if prior_checkpoint.exists():
         model_backbone = str(prior_checkpoint)
         print(f"[INFO] Resuming training from prior checkpoint: {prior_checkpoint}")
@@ -45,7 +46,7 @@ def main() -> None:
         batch_size=8,
         img_size=640,
         device="0",
-        project_dir=repo_root / "runs" / "crater_train",
+        project_dir=kit_dir / "runs" / "crater_train",
         run_name="yolov9_crater_v1",
         save_model_path=export_path,
     )
@@ -56,8 +57,8 @@ def main() -> None:
 
     # Step 2: Run inference test check
     from inference_test import run_inference
-    test_img = repo_root / "dataset" / "images" / "val" / "lunar_crater_000450.jpg"
-    out_img = repo_root / "results" / "crater_detections.png"
+    test_img = kit_dir / "dataset" / "images" / "val" / "lunar_crater_000450.jpg"
+    out_img = kit_dir / "results" / "crater_detections.png"
 
     if test_img.exists() and export_path.exists():
         run_inference(

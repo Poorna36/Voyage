@@ -26,7 +26,7 @@ def run_inference(
     model_path: Path,
     image_path: Path,
     conf_thresh: float = 0.25,
-    out_image_path: Path = Path("results/crater_detections.png"),
+    out_image_path: Path = env_config.RESULTS_DIR / "crater_detections.png",
 ) -> None:
     """
     Run YOLO inference on image and draw bounding box predictions.
@@ -80,39 +80,28 @@ def run_inference(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Test YOLO Crater Detector.")
-    parser.add_argument("--model", default="models/crater_yolov9.pt", help="Path to trained YOLO weights")
-    parser.add_argument("--image", default="dataset/images/val/lunar_crater_000450.jpg", help="Path to test image")
+    parser.add_argument("--model", default=str(env_config.MODELS_DIR / "crater_yolov9.pt"), help="Path to trained YOLO weights")
+    parser.add_argument("--image", default=str(env_config.SAMPLE_IMAGES_DIR / "img1_highlands.jpg"), help="Path to test image")
     parser.add_argument("--conf", type=float, default=0.25, help="Confidence threshold")
-    parser.add_argument("--out", default="results/crater_detections.png", help="Output annotated image path")
+    parser.add_argument("--out", default=str(env_config.RESULTS_DIR / "crater_detections.png"), help="Output annotated image path")
 
     args = parser.parse_args()
 
-    repo_root = Path(__file__).resolve().parent
-    workspace_root = repo_root.parent
+    def resolve(value: str, *bases: Path) -> Path:
+        """Absolute paths as given; relative ones against the working directory, then each base."""
+        p = Path(value)
+        if p.is_absolute():
+            return p
+        for base in (Path.cwd(), *bases):
+            if (base / p).exists():
+                return base / p
+        return bases[0] / p
 
-    model_p = Path(args.model)
-    if not model_p.is_absolute():
-        if (repo_root / model_p).exists():
-            model_p = repo_root / model_p
-        elif (workspace_root / model_p).exists():
-            model_p = workspace_root / model_p
-        else:
-            model_p = repo_root / model_p
-
-    img_p = Path(args.image)
-    if not img_p.is_absolute():
-        if (repo_root / img_p).exists():
-            img_p = repo_root / img_p
-        elif (workspace_root / img_p).exists():
-            img_p = workspace_root / img_p
-        elif (workspace_root / "code" / img_p).exists():
-            img_p = workspace_root / "code" / img_p
-        else:
-            img_p = repo_root / img_p
-
+    model_p = resolve(args.model, env_config.REPO_ROOT, env_config.KIT_DIR)
+    img_p = resolve(args.image, env_config.KIT_DIR, env_config.REPO_ROOT)
     out_p = Path(args.out)
     if not out_p.is_absolute():
-        out_p = repo_root / out_p
+        out_p = env_config.KIT_DIR / out_p
 
     run_inference(model_p, img_p, args.conf, out_p)
 

@@ -329,28 +329,32 @@ names:
     return stats
 
 
+def kit_default_out() -> Path:
+    return Path(__file__).resolve().parent / "dataset"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate YOLO Lunar Crater Dataset from Satellite Imagery.")
     parser.add_argument("--images", default="data/reference/nac/", help="Path to lunar source images or directory")
     parser.add_argument("--robbins", default=None, help="Path to Robbins 2018 Crater CSV database (optional)")
-    parser.add_argument("--out", default="yolo/dataset", help="Output directory for YOLO dataset")
+    parser.add_argument("--out", default=str(kit_default_out()), help="Output directory for YOLO dataset (relative paths are relative to the working directory)")
     parser.add_argument("--num-patches", type=int, default=1000, help="Total number of patches to generate")
     parser.add_argument("--patch-size", type=int, default=640, help="Square patch dimensions in pixels")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for deterministic generation")
 
     args = parser.parse_args()
 
-    repo_root = Path(__file__).resolve().parent
-    workspace_root = repo_root.parent
+    kit_dir = Path(__file__).resolve().parent
+    repo_root = kit_dir.parent
 
     img_input = Path(args.images)
     if not img_input.is_absolute():
-        if (workspace_root / img_input).exists():
-            img_input = workspace_root / img_input
-        elif (repo_root / img_input).exists():
-            img_input = repo_root / img_input
+        for base in (Path.cwd(), repo_root, kit_dir):
+            if (base / img_input).exists():
+                img_input = base / img_input
+                break
         else:
-            img_input = workspace_root / "code" / img_input
+            img_input = repo_root / img_input
 
     image_files = []
     if img_input.is_dir():
@@ -365,14 +369,12 @@ def main() -> None:
     elif img_input.is_file():
         image_files = [img_input]
 
-    # Also include processed benchmark patches from code/data/processed if available
-    for p_dir in [workspace_root / "code" / "data" / "processed", repo_root / "data" / "processed"]:
+    # Also include processed benchmark patches from <repo>/data/processed if available
+    for p_dir in [repo_root / "data" / "processed"]:
         if p_dir.exists():
             image_files += list(p_dir.glob("*/src.tif")) + list(p_dir.glob("*/ref.tif"))
 
-    out_path = Path(args.out)
-    if not out_path.is_absolute():
-        out_path = repo_root / out_path
+    out_path = Path(args.out).resolve()
 
     robbins_path = Path(args.robbins) if args.robbins else None
 

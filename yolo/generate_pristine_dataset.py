@@ -98,7 +98,7 @@ def main():
     print("SYNTHETIC PRISTINE LUNAR CRATER GENERATOR (YOLO FORMAT)")
     print("=================================================================")
     
-    base_dir = str((env_config.REPO_ROOT / "pristine_dataset").resolve())
+    base_dir = str((env_config.KIT_DIR / "pristine_dataset").resolve())
     
     generate_dataset(num_images=100, output_dir=base_dir, prefix="train", img_size=640)
     generate_dataset(num_images=25, output_dir=base_dir, prefix="val", img_size=640)
