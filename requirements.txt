@@ -43,6 +43,6 @@ pydegensac>=0.1.2
 tqdm>=4.65.0
 requests>=2.30.0
 
-# Neural Matchers (LightGlue)
-# Can also be installed directly via: pip install git+https://github.com/cvg/LightGlue.git
-git+https://github.com/cvg/LightGlue.git
+# Neural Matchers (LightGlue): not on PyPI. Pinned to a commit so builds are
+# reproducible and an upstream push cannot change what gets installed.
+lightglue @ git+https://github.com/cvg/LightGlue.git@5a650c444718caffc2669dc0094cde908f42dd73
