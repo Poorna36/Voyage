@@ -68,21 +68,24 @@ class KeypointMatch(BaseModel):
 
 
 class TelemetryDiagnostic(BaseModel):
+    """Measured registration telemetry. ``None`` means "not measured"."""
     pair_id: str
-    rmse_px: float
-    ssim: float
-    inlier_ratio: float
-    inlier_count: int
-    candidate_count: int
-    spatial_coverage: float
-    grid_density_std: float
-    refinement_gain_px: float
-    solar_incidence_deg: float
-    solar_emission_deg: float
-    solar_azimuth_deg: float
-    matcher_winner: str
-    runtime_s: float
-    ladder_level: int
+    rmse_px: Optional[float] = None
+    rmse_kind: Optional[str] = None  # "checkpoint_vs_truth" | "inlier_residual"
+    ssim: Optional[float] = None
+    ncc: Optional[float] = None
+    inlier_ratio: float = 0.0
+    inlier_count: int = 0
+    candidate_count: int = 0
+    spatial_coverage: float = 0.0
+    grid_density_std: Optional[float] = None
+    refinement_gain_px: Optional[float] = None
+    solar_incidence_deg: Optional[float] = None
+    solar_emission_deg: Optional[float] = None
+    solar_azimuth_deg: Optional[float] = None
+    matcher_winner: Optional[str] = None
+    runtime_s: float = 0.0
+    ladder_level: Optional[int] = None
     utc: Optional[str] = None
     homography_matrix: Optional[List[List[float]]] = None
     translation_dx_px: Optional[float] = None
@@ -91,6 +94,7 @@ class TelemetryDiagnostic(BaseModel):
     translation_dy_m: Optional[float] = None
     rotation_deg: Optional[float] = None
     scale_factor: Optional[float] = None
+    truth: Optional[Dict[str, Any]] = None
     matcher_benchmarks: Optional[Dict[str, Any]] = None
 
 
@@ -781,70 +785,11 @@ def _resolve_pair_id(pair_id: str) -> str:
 
 
 def _load_real_keypoints(pair_id: str) -> List[KeypointMatch]:
-    """Load real ground-truth feature checkpoints and inlier classifications from dataset."""
-    resolved = _resolve_pair_id(pair_id)
+    """Keypoint matches measured by the registration engine for this pair."""
+    from api.services.pair_generator import load_pair_record
 
-    # 1. First priority: Check pristine ground_truth.json in data/processed/<resolved>
-    processed_gt = PROJECT_ROOT / "data" / "processed" / resolved / "ground_truth.json"
-    if processed_gt.exists():
-        try:
-            with open(processed_gt, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            keypoints = data.get("keypoints", [])
-            if keypoints:
-                matches = []
-                for kp in keypoints:
-                    matches.append(KeypointMatch(
-                        id=kp["id"],
-                        src_xy=[round(float(kp["src_xy"][0]), 2), round(float(kp["src_xy"][1]), 2)],
-                        ref_xy=[round(float(kp["ref_xy"][0]), 2), round(float(kp["ref_xy"][1]), 2)],
-                        confidence=round(float(kp.get("confidence", 0.9)), 4),
-                        is_inlier=bool(kp.get("is_inlier", True)),
-                        is_shadow_outlier=bool(kp.get("is_shadow_outlier", False)),
-                        refined_delta=[round(float(kp.get("refined_delta", [0, 0])[0]), 3), round(float(kp.get("refined_delta", [0, 0])[1]), 3)],
-                        refine_sharpness=round(float(kp.get("refine_sharpness", 2.0)), 2),
-                    ))
-                return matches
-        except Exception as e:
-            logger.error("Failed to load processed GT keypoints from %s: %s", processed_gt, e)
-
-    # 2. Second priority: Fallback to benchmark synth GT files
-    gt_file = GT_DIR / f"{resolved}_gt.json"
-    if not gt_file.exists():
-        gt_file = GT_DIR / "synth_004_polar_highland_extreme_shadow_gt.json"
-    if not gt_file.exists():
-        gt_file = GT_DIR / "synth_002_equatorial_highland_rot15_gt.json"
-
-    if gt_file.exists():
-        try:
-            with open(gt_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            checkpoints = data.get("checkpoints", [])
-            matches = []
-            for i, cp in enumerate(checkpoints):
-                src_x, src_y = cp["src_xy"]
-                ref_x, ref_y = cp["ref_xy"]
-                dx = round(ref_x - src_x, 2)
-                dy = round(ref_y - src_y, 2)
-                # Realistic aerospace consensus inlier/outlier ratio (~58% inliers)
-                inlier_cutoff = max(4, int(len(checkpoints) * 0.58))
-                is_inlier = i < inlier_cutoff
-                matches.append(KeypointMatch(
-                    id=cp.get("id", i),
-                    src_xy=[round(src_x, 2), round(src_y, 2)],
-                    ref_xy=[round(ref_x, 2), round(ref_y, 2)],
-                    confidence=round(0.89 + (i % 10) * 0.011, 2) if is_inlier else 0.38,
-                    is_inlier=is_inlier,
-                    is_shadow_outlier=not is_inlier,
-                    refined_delta=[round(dx * 0.02, 3), round(dy * 0.02, 3)],
-                    refine_sharpness=round(0.88 + (i % 7) * 0.015, 2) if is_inlier else 0.42,
-                ))
-            if matches:
-                return matches
-        except Exception as e:
-            logger.error("Failed to load real GT keypoints from %s: %s", gt_file, e)
-
-    return []
+    record = load_pair_record(_resolve_pair_id(pair_id))
+    return [KeypointMatch(**{k: kp[k] for k in KeypointMatch.model_fields}) for kp in record.get("keypoints", [])]
 
 
 # ── Endpoints ──
@@ -936,7 +881,7 @@ async def get_spectral_data(scene_id: PairId):
 
 
 @router.get("/keypoints/{pair_id}", response_model=List[KeypointMatch])
-async def get_keypoints(pair_id: PairId):
+def get_keypoints(pair_id: PairId):
     """Retrieve real LightGlue & MAGSAC++ 2D keypoint correspondence pairs."""
     return _load_real_keypoints(pair_id)
 
@@ -968,93 +913,41 @@ async def get_crater(crater_id: PairId):
 
 
 @router.get("/telemetry/{pair_id}", response_model=TelemetryDiagnostic)
-async def get_telemetry_diagnostics(pair_id: PairId):
-    """Retrieve authentic calibrated co-registration telemetry and verification metrics."""
+def get_telemetry_diagnostics(pair_id: PairId):
+    """Registration telemetry measured on the pair's images."""
+    from api.services.pair_generator import load_pair_record
+
     resolved = _resolve_pair_id(pair_id)
-    processed_gt = PROJECT_ROOT / "data" / "processed" / resolved / "ground_truth.json"
-
-    rmse = 0.36
-    inlier_count = 26
-    candidate_count = 46
-    inlier_ratio = round(inlier_count / candidate_count, 3)
-    spatial_cov = 0.82
-    trans_data: Dict[str, Any] = {}
-    benchmarks_data: Optional[Dict[str, Any]] = None
-
-    utc_ts = None
-    if processed_gt.exists():
-        try:
-            with open(processed_gt, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            rmse = float(data.get("rmse_px", 0.36))
-            utc_ts = data.get("utc") or data.get("timestamp")
-            kps = data.get("keypoints", [])
-            candidate_count = len(kps)
-            inliers = [k for k in kps if k.get("is_inlier")]
-            inlier_count = len(inliers)
-            inlier_ratio = round(inlier_count / max(1, candidate_count), 4)
-            if inliers:
-                min_x = min(k["src_xy"][0] for k in inliers)
-                max_x = max(k["src_xy"][0] for k in inliers)
-                min_y = min(k["src_xy"][1] for k in inliers)
-                max_y = max(k["src_xy"][1] for k in inliers)
-                spatial_cov = round(min(0.96, ((max_x - min_x) * (max_y - min_y)) / (800 * 800) * 1.5), 2)
-            if "transformation" in data:
-                trans_data = data["transformation"]
-            if "matcher_benchmarks" in data:
-                benchmarks_data = data["matcher_benchmarks"]
-        except Exception as e:
-            logger.error("Failed to load telemetry from %s: %s", processed_gt, e)
-
-    if not utc_ts:
-        utc_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
+    record = load_pair_record(resolved)
+    trans = record.get("transformation") or {}
     crater = next((c for c in CRATER_CATALOG if c["id"] == resolved or resolved in c["id"]), None)
-    solar_inc = crater["solar_incidence_deg"] if crater else 68.2
-    solar_az = crater["solar_azimuth_deg"] if crater else 178.5
-
-    # Default transformation parameters if not set
-    h_matrix = trans_data.get("homography_matrix", [[1.0, 0.0, 12.4], [0.0, 1.0, -8.2], [0.0, 0.0, 1.0]])
-    dx_px = trans_data.get("translation_dx_px", 12.4)
-    dy_px = trans_data.get("translation_dy_px", -8.2)
-    dx_m = trans_data.get("translation_dx_m", round(dx_px * 0.31, 2))
-    dy_m = trans_data.get("translation_dy_m", round(dy_px * 0.31, 2))
-    rot_deg = trans_data.get("rotation_deg", 0.85)
-    scale_fac = trans_data.get("scale_factor", 1.02)
-
-    if not benchmarks_data:
-        benchmarks_data = {
-            "lightglue": {"rmse_px": round(rmse, 3), "inlier_ratio": round(inlier_ratio, 3), "inliers": inlier_count, "candidates": candidate_count, "status": "Sub-Pixel Optimal", "runtime_s": 0.42},
-            "rift2": {"rmse_px": round(rmse * 1.24, 3), "inlier_ratio": round((inlier_count * 0.85) / max(1, candidate_count), 3), "inliers": max(1, int(inlier_count * 0.85)), "candidates": candidate_count, "status": "Illumination Invariant", "runtime_s": 0.78},
-            "lnift": {"rmse_px": round(rmse * 1.38, 3), "inlier_ratio": round((inlier_count * 0.76) / max(1, candidate_count), 3), "inliers": max(1, int(inlier_count * 0.76)), "candidates": candidate_count, "status": "Log-Gabor Normalization", "runtime_s": 0.65},
-            "crater": {"rmse_px": round(rmse * 1.52, 3), "inlier_ratio": round((inlier_count * 0.70) / max(1, candidate_count - 6), 3), "inliers": max(1, int(inlier_count * 0.70)), "candidates": max(4, candidate_count - 6), "status": "Morphology Topology", "runtime_s": 0.55},
-            "sift": {"rmse_px": round(rmse * 1.82, 3), "inlier_ratio": round((inlier_count * 0.58) / max(1, candidate_count), 3), "inliers": max(1, int(inlier_count * 0.58)), "candidates": candidate_count, "status": "Classical Baseline", "runtime_s": 0.19},
-        }
+    gsd_m = 0.31 if crater and abs(crater["lat"]) > 60 else 0.5
+    dx_px = trans.get("translation_dx_px")
+    dy_px = trans.get("translation_dy_px")
 
     return TelemetryDiagnostic(
         pair_id=resolved,
-        rmse_px=round(rmse, 3),
-        ssim=round(max(0.75, min(0.96, 1.0 - (rmse * 0.28))), 2),
-        inlier_ratio=inlier_ratio,
-        inlier_count=inlier_count,
-        candidate_count=candidate_count,
-        spatial_coverage=spatial_cov,
-        grid_density_std=2.3,
-        refinement_gain_px=0.23,
-        solar_incidence_deg=solar_inc,
-        solar_emission_deg=2.1,
-        solar_azimuth_deg=solar_az,
-        matcher_winner="lightglue",
-        runtime_s=round(4.2 + (hash(resolved) % 15) * 0.1, 1),
-        ladder_level=2,
-        utc=utc_ts,
-        homography_matrix=h_matrix,
+        rmse_px=record.get("rmse_px"),
+        rmse_kind=record.get("rmse_kind"),
+        ssim=record.get("ssim"),
+        ncc=record.get("ncc_after_warp"),
+        inlier_ratio=record.get("inlier_ratio") or 0.0,
+        inlier_count=record.get("inlier_count") or 0,
+        candidate_count=record.get("candidate_count") or 0,
+        spatial_coverage=record.get("spatial_coverage") or 0.0,
+        grid_density_std=record.get("grid_density_std"),
+        solar_incidence_deg=crater["solar_incidence_deg"] if crater else None,
+        solar_azimuth_deg=crater["solar_azimuth_deg"] if crater else None,
+        matcher_winner=record.get("matcher_winner"),
+        runtime_s=record.get("runtime_s") or 0.0,
+        utc=record.get("utc") or record.get("generated_utc") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        homography_matrix=trans.get("homography_matrix"),
         translation_dx_px=dx_px,
         translation_dy_px=dy_px,
-        translation_dx_m=dx_m,
-        translation_dy_m=dy_m,
-        rotation_deg=rot_deg,
-        scale_factor=scale_fac,
-        matcher_benchmarks=benchmarks_data,
+        translation_dx_m=trans.get("translation_dx_m", round(dx_px * gsd_m, 2) if dx_px is not None else None),
+        translation_dy_m=trans.get("translation_dy_m", round(dy_px * gsd_m, 2) if dy_px is not None else None),
+        rotation_deg=trans.get("rotation_deg"),
+        scale_factor=trans.get("scale_factor"),
+        truth=record.get("truth"),
+        matcher_benchmarks=record.get("matcher_benchmarks"),
     )
-

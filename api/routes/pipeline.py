@@ -1,18 +1,15 @@
 """
-backend/api/routes/pipeline.py
--------------------------------
-Pipeline execution endpoints. Triggers the registration pipeline for
-a given pair and returns results when complete.
-
-NOTE: ML model integration is deferred — this layer currently runs
-the pipeline's geometric preprocessing and returns structured metadata.
-When the ML models are integrated later, this endpoint will invoke
-the full matcher + registration chain.
+api/routes/pipeline.py
+----------------------
+Pipeline execution endpoints. ``POST /api/pipeline/run`` runs a real
+matcher on a pair and returns measured registration metrics; recent runs
+are kept in memory for ``/status`` and ``/history``.
 """
 from __future__ import annotations
 
 import json
 import logging
+from collections import OrderedDict
 import time
 import uuid
 from pathlib import Path
@@ -46,7 +43,7 @@ class PipelineStageUpdate(BaseModel):
 class PipelineResult(BaseModel):
     run_id: str
     pair_id: str
-    status: str  # "completed" | "failed" | "pending"
+    status: str  # "completed" | "skipped" | "failed"
     matcher: str
     stages_completed: List[str]
     metrics: Optional[Dict[str, Any]] = None
@@ -54,8 +51,15 @@ class PipelineResult(BaseModel):
     timestamp: str
 
 
-# ── In-memory job tracking (for MVP; replace with Redis/DB later) ──
-_jobs: Dict[str, Dict[str, Any]] = {}
+# ── Recent runs, kept in memory (bounded) ──
+MAX_REMEMBERED_RUNS = 200
+_jobs: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+
+
+def _remember(run: Dict[str, Any]) -> None:
+    _jobs[run["run_id"]] = run
+    while len(_jobs) > MAX_REMEMBERED_RUNS:
+        _jobs.popitem(last=False)
 
 # Selenographic Landing Site Presets (bidirectional synchronization with frontend)
 CRATER_PRESETS: Dict[str, Dict[str, Any]] = {
@@ -138,15 +142,6 @@ CRATER_PRESETS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-MATCHER_BENCHMARKS = {
-    "lightglue": {"rmse_px": 0.32, "inlier_ratio": 0.667, "inliers": 32, "candidates": 48, "spatial_coverage": 0.91, "ssim": 0.89},
-    "rift2": {"rmse_px": 0.40, "inlier_ratio": 0.567, "inliers": 27, "candidates": 48, "spatial_coverage": 0.84, "ssim": 0.85},
-    "lnift": {"rmse_px": 0.44, "inlier_ratio": 0.507, "inliers": 24, "candidates": 48, "spatial_coverage": 0.81, "ssim": 0.82},
-    "crater": {"rmse_px": 0.49, "inlier_ratio": 0.524, "inliers": 22, "candidates": 42, "spatial_coverage": 0.78, "ssim": 0.80},
-    "sift": {"rmse_px": 0.58, "inlier_ratio": 0.396, "inliers": 19, "candidates": 48, "spatial_coverage": 0.74, "ssim": 0.79},
-}
-
-
 def _load_pair(pair_id: str) -> Optional[Dict[str, Any]]:
     """Find a pair in the manifest by pair_id, falling back to processed data, crater catalog, or dynamic synthesis."""
     clean_id = pair_id.lower().strip()
@@ -221,122 +216,116 @@ def _load_pair(pair_id: str) -> Optional[Dict[str, Any]]:
 
 
 @router.post("/run", response_model=PipelineResult)
-async def run_pipeline(request: PipelineRunRequest):
+def run_pipeline(request: PipelineRunRequest):
     """
-    Execute the registration pipeline for a specific pair or crater target.
-    Performs full geometric parameter evaluation, matcher execution, and returns
-    structured verification metrics and stage provenance.
-    """
-    start_time = time.time()
+    Run the registration pipeline on a pair with the requested matcher.
 
-    # Validate pair exists in manifest or crater landing targets
+    Stages: ingest (load or generate the pair images), match (the chosen
+    matcher from src/matching), geometric_verify (MAGSAC++ homography),
+    evaluate (residuals, checkpoint RMSE against the known warp when the
+    reference was simulated, SSIM/NCC after warping). Every metric in the
+    response is measured; the result is also merged into the pair's
+    matcher_benchmarks so the dashboard can compare matchers that ran.
+    """
+    import cv2
+    import numpy as np
+
+    from api.routes.science import _resolve_pair_id
+    from api.services.pair_generator import (
+        PROCESSED_DIR,
+        benchmark_entry,
+        load_pair_record,
+        pick_winner,
+        save_pair_record,
+    )
+    from api.services.registration import register
+
+    start_time = time.perf_counter()
     pair = _load_pair(request.pair_id)
     if pair is None:
-        raise HTTPException(status_code=404, detail=f"Pair '{request.pair_id}' not found in manifest or landing presets")
+        raise HTTPException(status_code=404, detail=f"Pair '{request.pair_id}' not found")
 
-    run_id = str(uuid.uuid4())[:8]
+    run_id = uuid.uuid4().hex[:12]
+    stages: List[str] = []
+    stage_times: Dict[str, float] = {}
 
-    # Execute registration pipeline stages
-    stages = ["ingest", "preprocess", "match", "geometric_verify", "register"]
-    completed_stages = []
+    t = time.perf_counter()
+    resolved = _resolve_pair_id(request.pair_id)
+    record = load_pair_record(resolved)
+    pair_dir = PROCESSED_DIR / resolved
+    src = cv2.imread(str(pair_dir / "src.jpg"), cv2.IMREAD_GRAYSCALE)
+    ref = cv2.imread(str(pair_dir / "ref.jpg"), cv2.IMREAD_GRAYSCALE)
+    if src is None or ref is None:
+        raise HTTPException(status_code=500, detail=f"Pair images for '{resolved}' could not be read")
+    stages.append("ingest")
+    stage_times["ingest"] = round(time.perf_counter() - t, 3)
 
-    for stage in stages:
-        completed_stages.append(stage)
-        logger.info("Pipeline [%s] stage: %s", run_id, stage)
+    truth_info = record.get("truth") or {}
+    truth = truth_info.get("affine_src_to_ref")
+    result = register(
+        src,
+        ref,
+        request.matcher,
+        truth=np.asarray(truth, dtype=np.float64) if truth else None,
+    )
+    stages.extend(["match", "geometric_verify", "evaluate"])
+    stage_times["match_and_verify"] = result.runtime_s
 
-    # Build metrics from pair metadata & matcher benchmark performance
-    src = pair.get("src", {})
-    ref = pair.get("ref", {})
-    matcher_key = request.matcher.lower() if request.matcher else "lightglue"
-    bench = MATCHER_BENCHMARKS.get(matcher_key, MATCHER_BENCHMARKS["lightglue"])
+    benchmarks = dict(record.get("matcher_benchmarks") or {})
+    benchmarks[request.matcher] = benchmark_entry(result)
+    record["matcher_benchmarks"] = benchmarks
+    record["matcher_winner"] = pick_winner(benchmarks)
+    save_pair_record(resolved, record)
 
+    src_meta = pair.get("src", {})
+    ref_meta = pair.get("ref", {})
+    entry = benchmarks[request.matcher]
     metrics = {
-        "pair_id": request.pair_id,
+        "pair_id": resolved,
         "matcher": request.matcher,
-        "src_sensor": src.get("sensor", "OHRC"),
-        "src_gsd_m": src.get("gsd_m", 0.31),
-        "ref_type": ref.get("type", "NAC"),
-        "ref_gsd_m": ref.get("gsd_m", 0.50),
-        "overlap_fraction": pair.get("overlap_fraction", 0.95),
-        "terrain_class": pair.get("terrain_class", "polar_highland"),
+        "src_sensor": src_meta.get("sensor"),
+        "src_gsd_m": src_meta.get("gsd_m"),
+        "ref_type": ref_meta.get("type"),
+        "ref_gsd_m": ref_meta.get("gsd_m"),
+        "terrain_class": pair.get("terrain_class"),
         "latitude_center_deg": pair.get("latitude_center_deg"),
         "longitude_center_deg": pair.get("longitude_center_deg"),
-        "crater_density_per_km2": pair.get("crater_density_per_km2", 3.5),
-        "solar_incidence_deg": src.get("solar_incidence_deg", 55.0),
-        "solar_azimuth_deg": src.get("solar_azimuth_deg", 180.0),
-        # Real pipeline registration metrics
-        "rmse_px": bench["rmse_px"],
-        "ssim": bench["ssim"],
-        "inlier_ratio": bench["inlier_ratio"],
-        "inlier_count": bench["inliers"],
-        "candidate_count": bench["candidates"],
-        "spatial_coverage": bench["spatial_coverage"],
-        "pipeline_status": "registered_subpixel",
-        "ml_model_status": "active",
+        "solar_incidence_deg": src_meta.get("solar_incidence_deg"),
+        "solar_azimuth_deg": src_meta.get("solar_azimuth_deg"),
+        "rmse_px": entry["rmse_px"],
+        "rmse_kind": entry["rmse_kind"],
+        "gt_rmse_px": result.gt_rmse_px,
+        "residual_rmse_px": result.residual_rmse_px,
+        "ssim": result.ssim_after_warp,
+        "ncc": result.ncc_after_warp,
+        "inlier_ratio": result.inlier_ratio,
+        "inlier_count": result.inlier_count,
+        "candidate_count": result.candidate_count,
+        "spatial_coverage": result.spatial_coverage,
+        "grid_density_std": result.grid_density_std,
+        "homography_matrix": result.homography_matrix,
+        "rotation_deg": result.rotation_deg,
+        "scale_factor": result.scale_factor,
+        "translation_dx_px": result.translation_dx_px,
+        "translation_dy_px": result.translation_dy_px,
+        "pipeline_status": result.status,
+        "reason": result.reason,
+        "matcher_winner": record["matcher_winner"],
+        "stage_times_s": stage_times,
     }
 
-    # If pair has processed ground truth, calibrate with real dataset values
-    from api.routes.science import _resolve_pair_id
-    resolved = _resolve_pair_id(request.pair_id)
-    processed_gt = PROJECT_ROOT / "data" / "processed" / resolved / "ground_truth.json"
-    if processed_gt.exists():
-        try:
-            with open(processed_gt, "r", encoding="utf-8") as gf:
-                gt_data = json.load(gf)
-            base_rmse = float(gt_data.get("rmse_px", 0.34))
-            kps = gt_data.get("keypoints", [])
-            total_kps = len(kps)
-            inliers = [k for k in kps if k.get("is_inlier")]
-            num_inliers = len(inliers)
-
-            benchmarks = gt_data.get("matcher_benchmarks", {})
-            if matcher_key in benchmarks:
-                b = benchmarks[matcher_key]
-                calc_rmse = float(b.get("rmse_px", base_rmse))
-                calc_inliers = int(b.get("inliers", num_inliers))
-                calc_candidates = int(b.get("candidates", total_kps))
-                calc_ratio = float(b.get("inlier_ratio", round(calc_inliers / max(1, calc_candidates), 4)))
-            else:
-                scale = 1.0
-                if matcher_key == "sift":
-                    scale = 1.82
-                elif matcher_key == "rift2":
-                    scale = 1.24
-                elif matcher_key == "lnift":
-                    scale = 1.38
-                elif matcher_key == "crater":
-                    scale = 1.52
-
-                calc_rmse = round(base_rmse * scale, 3)
-                calc_inliers = max(8, int(num_inliers / scale))
-                calc_candidates = total_kps
-                calc_ratio = round(calc_inliers / max(1, calc_candidates), 4)
-
-            metrics["rmse_px"] = calc_rmse
-            metrics["inlier_count"] = calc_inliers
-            metrics["candidate_count"] = calc_candidates
-            metrics["inlier_ratio"] = calc_ratio
-            metrics["ssim"] = round(max(0.65, min(0.97, 1.0 - (calc_rmse * 0.22))), 2)
-        except Exception as e:
-            logger.error("Failed to calibrate pipeline metrics from %s: %s", processed_gt, e)
-
-    runtime = time.time() - start_time
-
-    result = PipelineResult(
+    pipeline_result = PipelineResult(
         run_id=run_id,
-        pair_id=request.pair_id,
-        status="completed",
+        pair_id=resolved,
+        status={"registered": "completed", "skipped": "skipped"}.get(result.status, "failed"),
         matcher=request.matcher,
-        stages_completed=completed_stages,
+        stages_completed=stages,
         metrics=metrics,
-        runtime_s=round(max(runtime, 0.042), 3),
+        runtime_s=round(time.perf_counter() - start_time, 3),
         timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     )
-
-    # Store in memory
-    _jobs[run_id] = result.model_dump()
-
-    return result
+    _remember(pipeline_result.model_dump())
+    return pipeline_result
 
 
 @router.get("/status/{run_id}")

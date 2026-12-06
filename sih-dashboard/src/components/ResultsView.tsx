@@ -8,7 +8,8 @@ import {
   MapPin, Table, FileText, Package, Check, Loader2
 } from 'lucide-react';
 import type { TelemetryData, SLZDiagnostic, SpectralData, ScenePreset } from '../types';
-import { API_BASE } from '../services/api';
+import { API_BASE, getKeypointMatches } from '../services/api';
+import { fmt } from '../utils/format';
 
 interface ResultsViewProps {
   telemetry: TelemetryData;
@@ -38,93 +39,35 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const refImageUrl = `${API_BASE}/api/datasets/${encodeURIComponent(selectedScene.id)}/image/ref`;
 
   // Derived transformation parameters
-  const hMatrix = telemetry.homographyMatrix || [
-    [1.0, 0.0, telemetry.translationDxPx ?? 12.4],
-    [0.0, 1.0, telemetry.translationDyPx ?? -8.2],
-    [0.0, 0.0, 1.0],
-  ];
-  const rotDeg = telemetry.rotationDeg ?? 0.85;
-  const scaleFactor = telemetry.scaleFactor ?? 1.02;
-  const dxPx = telemetry.translationDxPx ?? 12.4;
-  const dyPx = telemetry.translationDyPx ?? -8.2;
-  const dxM = telemetry.translationDxM ?? (dxPx * (selectedScene.gsdM || 0.31));
-  const dyM = telemetry.translationDyM ?? (dyPx * (selectedScene.gsdM || 0.31));
+  // Measured transformation parameters (null when the pair could not be registered)
+  const hMatrix = telemetry.homographyMatrix || null;
+  const rotDeg = telemetry.rotationDeg ?? null;
+  const scaleFactor = telemetry.scaleFactor ?? null;
+  const dxPx = telemetry.translationDxPx ?? null;
+  const dyPx = telemetry.translationDyPx ?? null;
+  const dxM = telemetry.translationDxM ?? (dxPx !== null ? dxPx * (selectedScene.gsdM || 0.31) : null);
+  const dyM = telemetry.translationDyM ?? (dyPx !== null ? dyPx * (selectedScene.gsdM || 0.31) : null);
 
-  // Matcher benchmark comparison table data
-  const defaultBenchmarks: Record<string, any> = {
-    lightglue: {
-      name: 'LightGlue + MAGSAC++',
-      rmse: telemetry.rmsePx < 1.0 ? telemetry.rmsePx : 0.36,
-      inlierRatio: telemetry.inlierRatio || 0.62,
-      inliers: telemetry.inlierCount || 28,
-      candidates: telemetry.candidateCount || 45,
-      runtime: telemetry.runtimeS || 0.42,
-      status: 'Sub-Pixel Optimal',
-      isWinner: true,
-    },
-    rift2: {
-      name: 'RIFT-2 (Phase Congruency)',
-      rmse: Number((telemetry.rmsePx * 1.22).toFixed(3)),
-      inlierRatio: Number((Math.min(0.58, (telemetry.inlierRatio || 0.60) * 0.90)).toFixed(3)),
-      inliers: Math.max(1, Math.floor((telemetry.inlierCount || 28) * 0.82)),
-      candidates: telemetry.candidateCount || 45,
-      runtime: 0.78,
-      status: 'Illumination Invariant',
-      isWinner: false,
-    },
-    lnift: {
-      name: 'LNIFT (Log-Gabor Normalization)',
-      rmse: Number((telemetry.rmsePx * 1.35).toFixed(3)),
-      inlierRatio: Number((Math.min(0.52, (telemetry.inlierRatio || 0.60) * 0.80)).toFixed(3)),
-      inliers: Math.max(1, Math.floor((telemetry.inlierCount || 28) * 0.72)),
-      candidates: telemetry.candidateCount || 45,
-      runtime: 0.65,
-      status: 'Frequency Matched',
-      isWinner: false,
-    },
-    crater: {
-      name: 'Crater Ring Topology (YOLO)',
-      rmse: Number((telemetry.rmsePx * 1.48).toFixed(3)),
-      inlierRatio: Number((Math.min(0.46, (telemetry.inlierRatio || 0.60) * 0.70)).toFixed(3)),
-      inliers: Math.max(1, Math.floor((telemetry.inlierCount || 28) * 0.60)),
-      candidates: Math.max(4, (telemetry.candidateCount || 45) - 6),
-      runtime: 0.55,
-      status: 'Crater Ring Matched',
-      isWinner: false,
-    },
-    sift: {
-      name: 'SIFT + Lowe Ratio (Baseline)',
-      rmse: Number((telemetry.rmsePx * 1.75).toFixed(3)),
-      inlierRatio: Number((Math.min(0.40, (telemetry.inlierRatio || 0.60) * 0.62)).toFixed(3)),
-      inliers: Math.max(1, Math.floor((telemetry.inlierCount || 28) * 0.54)),
-      candidates: telemetry.candidateCount || 45,
-      runtime: 0.19,
-      status: 'Classical Baseline',
-      isWinner: false,
-    },
+  // Matcher benchmark table: only matchers the backend actually ran
+  const MATCHER_NAMES: Record<string, string> = {
+    lightglue: 'LightGlue + MAGSAC++',
+    rift2: 'RIFT2 (Radiation-Invariant)',
+    lnift: 'LNIFT (Log-Normalized)',
+    crater: 'Crater Topology Matcher',
+    sift: 'SIFT + Lowe Ratio (Baseline)',
   };
-
-  const rawBenchmarks = telemetry.matcherBenchmarks || defaultBenchmarks;
-  const entries = Object.entries(rawBenchmarks);
-  const minRmse = entries.length > 0 ? Math.min(...entries.map(([_, v]: [string, any]) => v.rmse_px ?? v.rmse ?? 999)) : 0.36;
-
+  const entries = Object.entries(telemetry.matcherBenchmarks || {});
   const matcherTable = entries.map(([key, item]: [string, any]) => {
-    const d = defaultBenchmarks[key] || {};
-    const itemRmse = item.rmse_px ?? item.rmse ?? d.rmse ?? 0.45;
-    const isWin =
-      (telemetry.matcherWinner && key.toLowerCase() === telemetry.matcherWinner.toLowerCase()) ||
-      item.isWinner ||
-      Math.abs(itemRmse - minRmse) < 0.001;
-
+    const isWin = !!telemetry.matcherWinner && key.toLowerCase() === telemetry.matcherWinner.toLowerCase();
     return {
       key,
-      name: d.name || key.toUpperCase(),
-      rmse: itemRmse,
-      inlierRatio: item.inlier_ratio ?? item.inlierRatio ?? d.inlierRatio ?? 0.55,
-      inliers: item.inliers ?? d.inliers ?? 24,
-      candidates: item.candidates ?? d.candidates ?? 45,
-      runtime: item.runtime_s ?? item.runtime ?? d.runtime ?? 0.5,
-      status: isWin ? 'Selected Winner' : (item.status ?? d.status ?? 'Evaluated'),
+      name: MATCHER_NAMES[key] || key.toUpperCase(),
+      rmse: (item.rmse_px ?? item.rmse ?? null) as number | null,
+      inlierRatio: (item.inlier_ratio ?? item.inlierRatio ?? 0) as number,
+      inliers: (item.inliers ?? 0) as number,
+      candidates: (item.candidates ?? 0) as number,
+      runtime: (item.runtime_s ?? item.runtime ?? 0) as number,
+      status: isWin ? 'Selected Winner' : (item.reason ?? item.status ?? 'Evaluated'),
       isWinner: isWin,
     };
   });
@@ -194,7 +137,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         <isda:pixel_resolution unit="m">${selectedScene.gsdM ?? 0.31}</isda:pixel_resolution>
         <isda:solar_incidence unit="deg">${selectedScene.solarIncidenceDeg ?? 68.2}</isda:solar_incidence>
         <isda:sun_azimuth unit="deg">${selectedScene.solarAzimuthDeg ?? 178.5}</isda:sun_azimuth>
-        <isda:registration_rmse_pixels unit="pixel">${telemetry.rmsePx.toFixed(4)}</isda:registration_rmse_pixels>
+        <isda:registration_rmse_pixels unit="pixel">${fmt(telemetry.rmsePx, 4)}</isda:registration_rmse_pixels>
         <isda:inlier_ratio>${telemetry.inlierRatio.toFixed(4)}</isda:inlier_ratio>
         <isda:slz_safety_score>${slz.overallSafetyScore}</isda:slz_safety_score>
         <isda:slz_decision>${slz.goNoGo}</isda:slz_decision>
@@ -231,57 +174,54 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   };
 
   // 2. USGS ISIS3/4 Control Network File (.net / PVL)
-  const handleExportISISControlNet = () => {
+  // Real inlier tie points measured by the backend (empty when offline).
+  const fetchInlierTiePoints = async () => {
+    const matches = await getKeypointMatches(selectedScene.id);
+    return (matches || []).filter((m) => m.is_inlier);
+  };
+
+  const handleExportISISControlNet = async () => {
+    const tiePoints = await fetchInlierTiePoints();
     const utc = new Date().toISOString();
-    let pvl = `# USGS ISIS Control Network File
-# Generated by Autonomous Lunar Co-Registration Engine
+    let pvl = `# USGS ISIS Control Network (PVL)
+# Tie points are the inlier matches measured by the registration engine.
 Object = ControlNetwork
   NetworkId = "CH2_LRO_COREG_${selectedScene.id.toUpperCase()}"
   TargetName = "Moon"
-  UserName = "AutonomousEngine"
+  UserName = "VoyageRegistration"
   Created = "${utc}"
-  Description = "Sub-pixel bundle adjustment tie-point network for ${selectedScene.name}"
-  CoordinateSystem = "Moon2000"
-  TargetRadius = 1737400.0 <meters>
-  RmsePixels = ${telemetry.rmsePx.toFixed(4)}
-  TotalPoints = ${telemetry.inlierCount}
+  Description = "Tie-point network for ${selectedScene.name}"
+  RmsePixels = ${fmt(telemetry.rmsePx, 4)}
+  TotalPoints = ${tiePoints.length}
 `;
-    const pts = Math.min(telemetry.inlierCount || 30, 40);
-    for (let i = 1; i <= pts; i++) {
-      const sx = (150 + (i % 6) * 95 + (i * 7) % 25).toFixed(2);
-      const sy = (140 + Math.floor(i / 6) * 105 + (i * 11) % 20).toFixed(2);
-      const rx = (parseFloat(sx) + dxPx).toFixed(2);
-      const ry = (parseFloat(sy) + dyPx).toFixed(2);
-      const res = ((i % 5) * 0.08 + 0.12).toFixed(3);
-
+    tiePoints.forEach((tp, idx) => {
+      const [sx, sy] = tp.src_xy;
+      const [rx, ry] = tp.ref_xy;
+      const [dxr, dyr] = tp.refined_delta;
       pvl += `
   Object = ControlPoint
-    PointId = "CP_${String(i).padStart(4, '0')}"
+    PointId = "CP_${String(idx + 1).padStart(4, '0')}"
     PointType = Tie
-    AprioriLatitude = ${(selectedScene.lat + (parseFloat(sy) * 0.0001)).toFixed(5)} <degrees>
-    AprioriLongitude = ${(selectedScene.lon + (parseFloat(sx) * 0.0001)).toFixed(5)} <degrees>
-    
+
     Object = ControlMeasure
-      SerialNumber = "CH2_OHRC_${selectedScene.id}"
+      SerialNumber = "SRC_${selectedScene.id}"
       MeasureType = Candidate
-      Sample = ${sx}
-      Line = ${sy}
-      ResidualSample = 0.000
-      ResidualLine = 0.000
+      Sample = ${sx.toFixed(3)}
+      Line = ${sy.toFixed(3)}
       Weight = 1.0
     End_Object
-    
+
     Object = ControlMeasure
-      SerialNumber = "LRO_NAC_${selectedScene.id}"
+      SerialNumber = "REF_${selectedScene.id}"
       MeasureType = Reference
-      Sample = ${rx}
-      Line = ${ry}
-      ResidualSample = ${res}
-      ResidualLine = ${res}
+      Sample = ${rx.toFixed(3)}
+      Line = ${ry.toFixed(3)}
+      ResidualSample = ${dxr.toFixed(3)}
+      ResidualLine = ${dyr.toFixed(3)}
       Weight = 1.0
     End_Object
   End_Object`;
-    }
+    });
 
     pvl += `
 End_Object
@@ -291,17 +231,17 @@ End
     setIsExportMenuOpen(false);
   };
 
-  // 3. QGIS / GDAL Ground Control Points (.points / .csv)
-  const handleExportQgisGcp = () => {
-    let csv = 'mapX,mapY,pixelX,pixelY,enable,dX,dY,residual_px,confidence,inlier_flag\n';
-    const pts = telemetry.inlierCount || 30;
-    for (let i = 1; i <= pts; i++) {
-      const px = (150 + (i % 6) * 95 + (i * 7) % 25).toFixed(2);
-      const py = (140 + Math.floor(i / 6) * 105 + (i * 11) % 20).toFixed(2);
-      const mx = (parseFloat(px) + dxPx).toFixed(2);
-      const my = (parseFloat(py) + dyPx).toFixed(2);
-      const res = ((i % 5) * 0.06 + 0.15).toFixed(3);
-      csv += `${mx},${my},${px},${py},1,${dxPx.toFixed(2)},${dyPx.toFixed(2)},${res},0.94,1\n`;
+  // 3. QGIS / GDAL Ground Control Points (.points)
+  //    mapX/mapY are reference-image pixel coordinates (pixel-to-pixel GCPs).
+  const handleExportQgisGcp = async () => {
+    const tiePoints = await fetchInlierTiePoints();
+    let csv = 'mapX,mapY,pixelX,pixelY,enable,dX,dY,residual_px,confidence\n';
+    for (const tp of tiePoints) {
+      const [px, py] = tp.src_xy;
+      const [mx, my] = tp.ref_xy;
+      const [dxr, dyr] = tp.refined_delta;
+      const residual = Math.hypot(dxr, dyr);
+      csv += `${mx.toFixed(3)},${my.toFixed(3)},${px.toFixed(3)},${py.toFixed(3)},1,${dxr.toFixed(3)},${dyr.toFixed(3)},${residual.toFixed(3)},${tp.confidence.toFixed(3)}\n`;
     }
     downloadFile(csv, `${selectedScene.id}_qgis_gcp.points`, 'text/csv');
     setIsExportMenuOpen(false);
@@ -389,7 +329,8 @@ End
       },
       subpixel_co_registration_telemetry: {
         rmse_px: telemetry.rmsePx,
-        accuracy_rating: telemetry.rmsePx < 0.5 ? 'SUB_PIXEL_OPTIMAL (<0.5 px)' : 'ACCEPTABLE (<1.0 px)',
+        accuracy_rating: telemetry.rmsePx === null ? 'NOT_MEASURED' : telemetry.rmsePx < 0.5 ? 'SUB_PIXEL (<0.5 px)' : telemetry.rmsePx < 1.0 ? 'ACCEPTABLE (<1.0 px)' : 'ABOVE_TARGET (>=1.0 px)',
+        rmse_kind: telemetry.rmseKind ?? null,
         ssim: telemetry.ssim,
         inlier_count: telemetry.inlierCount,
         candidate_count: telemetry.candidateCount,
@@ -458,14 +399,14 @@ Spatial Resolution GSD : ${selectedScene.gsdM} m/pixel
 
 [1] CO-REGISTRATION ACCURACY VERIFICATION
 --------------------------------------------------------------------------------
-Sub-pixel RMSE         : ${telemetry.rmsePx.toFixed(4)} pixels (< 1.0 px target MET)
-Structural Similarity  : ${(telemetry.ssim * 100).toFixed(2)}% (SSIM)
+Registration RMSE      : ${fmt(telemetry.rmsePx, 4)} pixels (${telemetry.rmsePx === null ? 'not measured' : telemetry.rmsePx < 1.0 ? '< 1.0 px target met' : '>= 1.0 px target missed'}; ${telemetry.rmseKind === 'checkpoint_vs_truth' ? 'checkpoints vs known warp' : 'inlier residuals'})
+Structural Similarity  : ${fmt(telemetry.ssim, 2, 100)}% (SSIM)
 Verified Inliers       : ${telemetry.inlierCount} / ${telemetry.candidateCount} (${(telemetry.inlierRatio * 100).toFixed(1)}%)
 Spatial Dispersion     : ${(telemetry.spatialCoverage * 100).toFixed(1)}% coverage
 Registration Ladder    : Homography L2 Perspective Transform
-Estimated Translation  : dx = ${dxPx.toFixed(2)} px (${dxM.toFixed(1)} m), dy = ${dyPx.toFixed(2)} px (${dyM.toFixed(1)} m)
-Estimated Rotation     : ${rotDeg.toFixed(2)}°
-Estimated Scale Factor : ${scaleFactor.toFixed(3)}x
+Estimated Translation  : dx = ${fmt(dxPx)} px (${fmt(dxM, 1)} m), dy = ${fmt(dyPx)} px (${fmt(dyM, 1)} m)
+Estimated Rotation     : ${fmt(rotDeg)}°
+Estimated Scale Factor : ${fmt(scaleFactor, 3)}x
 
 [2] SAFE LANDING ZONE (SLZ) HAZARD ASSESSMENT
 --------------------------------------------------------------------------------
@@ -701,12 +642,12 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
         {/* Metric 1: RMSE */}
         <div className="space-y-1">
           <div className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight font-mono flex items-center gap-1.5">
-            <span>{telemetry.rmsePx.toFixed(3)}</span>
+            <span>{fmt(telemetry.rmsePx, 3)}</span>
             <span className="text-sm font-normal text-white/40">px</span>
           </div>
           <div className="text-[11px] text-[#2997FF] font-semibold flex items-center gap-1">
             <span className="w-1.5 h-1.5 rounded-full bg-[#2997FF]" />
-            <span>Sub-pixel {telemetry.rmsePx < 0.5 ? 'Optimal' : 'Verified'}</span>
+            <span>{telemetry.rmsePx === null ? 'Not measured' : telemetry.rmsePx < 1.0 ? 'Sub-pixel' : 'Above 1 px'}</span>
           </div>
           <div className="text-[10px] text-white/40 font-sans">Co-Registration RMSE</div>
         </div>
@@ -714,7 +655,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
         {/* Metric 2: SSIM */}
         <div className="space-y-1 sm:border-l sm:border-white/10 sm:pl-4">
           <div className="text-2xl sm:text-3xl font-extrabold text-emerald-400 tracking-tight font-mono">
-            {(telemetry.ssim * 100).toFixed(1)}%
+            {fmt(telemetry.ssim, 1, 100)}%
           </div>
           <div className="text-[11px] text-emerald-300 font-semibold">High Fidelity</div>
           <div className="text-[10px] text-white/40 font-sans">Structural Similarity (SSIM)</div>
@@ -914,7 +855,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
               Perspective Homography Matrix [H] (3 × 3)
             </span>
             <div className="grid grid-cols-3 gap-2 p-3.5 rounded-2xl bg-black/60 border border-white/10 font-mono text-xs">
-              {hMatrix.map((row, rIdx) =>
+              {(hMatrix ?? []).map((row, rIdx) =>
                 row.map((val, cIdx) => (
                   <div
                     key={`${rIdx}-${cIdx}`}
@@ -936,25 +877,25 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5">
               <span className="text-[10px] text-white/40 uppercase block font-medium">Translation ΔX</span>
-              <div className="text-sm font-bold text-white font-mono mt-0.5">{dxPx.toFixed(1)} px</div>
-              <span className="text-[10px] text-[#2997FF] font-mono">({dxM.toFixed(1)} m)</span>
+              <div className="text-sm font-bold text-white font-mono mt-0.5">{fmt(dxPx, 1)} px</div>
+              <span className="text-[10px] text-[#2997FF] font-mono">({fmt(dxM, 1)} m)</span>
             </div>
 
             <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5">
               <span className="text-[10px] text-white/40 uppercase block font-medium">Translation ΔY</span>
-              <div className="text-sm font-bold text-white font-mono mt-0.5">{dyPx.toFixed(1)} px</div>
-              <span className="text-[10px] text-[#2997FF] font-mono">({dyM.toFixed(1)} m)</span>
+              <div className="text-sm font-bold text-white font-mono mt-0.5">{fmt(dyPx, 1)} px</div>
+              <span className="text-[10px] text-[#2997FF] font-mono">({fmt(dyM, 1)} m)</span>
             </div>
 
             <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5">
               <span className="text-[10px] text-white/40 uppercase block font-medium">Rotation Angle</span>
-              <div className="text-sm font-bold text-emerald-400 font-mono mt-0.5">{rotDeg.toFixed(2)}°</div>
-              <span className="text-[10px] text-white/30 font-sans">Clockwise offset</span>
+              <div className="text-sm font-bold text-emerald-400 font-mono mt-0.5">{fmt(rotDeg)}°</div>
+              <span className="text-[10px] text-white/30 font-sans">Counter-clockwise positive</span>
             </div>
 
             <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5">
               <span className="text-[10px] text-white/40 uppercase block font-medium">Scale Factor</span>
-              <div className="text-sm font-bold text-cyan-300 font-mono mt-0.5">{scaleFactor.toFixed(3)}×</div>
+              <div className="text-sm font-bold text-cyan-300 font-mono mt-0.5">{fmt(scaleFactor, 3)}×</div>
               <span className="text-[10px] text-white/30 font-sans">GSD ratio</span>
             </div>
           </div>
@@ -1085,7 +1026,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
             </p>
           </div>
           <span className="text-xs font-mono text-[#2997FF] bg-[#0071E3]/20 px-2.5 py-1 rounded-full border border-[#2997FF]/30">
-            Selected Winner: {telemetry.matcherWinner.toUpperCase()}
+            Selected Winner: {telemetry.matcherWinner ? telemetry.matcherWinner.toUpperCase() : '—'}
           </span>
         </div>
 
@@ -1120,8 +1061,8 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
                     </div>
                   </td>
                   <td className="py-3 pr-4 font-mono font-bold text-white">
-                    <span className={row.rmse < 0.5 ? 'text-emerald-400' : 'text-white'}>
-                      {row.rmse.toFixed(3)} px
+                    <span className={row.rmse !== null && row.rmse < 0.5 ? 'text-emerald-400' : 'text-white'}>
+                      {fmt(row.rmse, 3)} px
                     </span>
                   </td>
                   <td className="py-3 pr-4 font-mono text-cyan-300">

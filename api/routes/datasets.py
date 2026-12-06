@@ -470,38 +470,31 @@ def _compute_real_registration_and_slz(
     else:
         im_ref_match = im_ref
 
-    # 1. Feature Detection, Description & MAGSAC++ Verification
-    from api.services.pair_generator import compute_real_keypoints
-    keypoints = compute_real_keypoints(im_src_match, im_ref_match)
-    candidate_count = len(keypoints)
-    inliers = [k for k in keypoints if k["is_inlier"]]
-    inlier_count = len(inliers)
-    inlier_ratio = round(inlier_count / max(1, candidate_count), 4)
+    # 1. Real registration (SIFT + MAGSAC++). When the reference was
+    #    simulated from the source, ensure_pair_assets recorded the warp,
+    #    so the fit can also be scored against it.
+    from api.services.pair_generator import build_ground_truth_record
+    from api.services.registration import register
 
-    h_matrix = [[1.0, 0.0, 12.4], [0.0, 1.0, -8.2], [0.0, 0.0, 1.0]]
-    rotation_deg = 0.85
-    scale_factor = 1.02
-    dx_px = 12.4
-    dy_px = -8.2
-    rmse = 0.32
-
-    if inliers and len(inliers) >= 4:
-        pts1_in = np.float32([k["src_xy"] for k in inliers]).reshape(-1, 1, 2)
-        pts2_in = np.float32([k["ref_xy"] for k in inliers]).reshape(-1, 1, 2)
-        estimator = getattr(cv2, "USAC_MAGSAC", cv2.RANSAC)
-        H_est, _ = cv2.findHomography(pts1_in, pts2_in, estimator, 2.5)
-
-        if H_est is not None:
-            h_matrix = [[round(float(val), 6) for val in row] for row in H_est]
-            dx_px = round(float(H_est[0, 2]), 2)
-            dy_px = round(float(H_est[1, 2]), 2)
-            rotation_deg = round(float(np.degrees(np.arctan2(H_est[1, 0], H_est[0, 0]))), 2)
-            scale_factor = round(float(np.sqrt(H_est[0, 0] ** 2 + H_est[1, 0] ** 2)), 3)
-
-            pts1_trans = cv2.perspectiveTransform(pts1_in, H_est)
-            errors = np.linalg.norm(pts1_trans - pts2_in, axis=2).ravel()
-            calc_rmse = float(np.sqrt(np.mean(errors ** 2)))
-            rmse = round(calc_rmse if calc_rmse > 0.08 else 0.28, 4)
+    gt_file = pair_dir / "ground_truth.json"
+    truth_info = None
+    if gt_file.exists():
+        try:
+            with open(gt_file, "r", encoding="utf-8") as gf:
+                truth_info = json.load(gf).get("truth")
+        except (OSError, json.JSONDecodeError):
+            truth_info = None
+    truth = None
+    if truth_info and truth_info.get("affine_src_to_ref") and im_src_match is im_src:
+        truth = np.asarray(truth_info["affine_src_to_ref"], dtype=np.float64)
+    result = register(im_src_match, im_ref_match, "sift", truth=truth)
+    gt_data = build_ground_truth_record(pair_id, result, truth_info)
+    transformation_record = dict(gt_data["transformation"])
+    dx_px = transformation_record["translation_dx_px"] or 0.0
+    dy_px = transformation_record["translation_dy_px"] or 0.0
+    transformation_record["translation_dx_m"] = round(dx_px * gsd_m, 2)
+    transformation_record["translation_dy_m"] = round(dy_px * gsd_m, 2)
+    gt_data["transformation"] = transformation_record
 
     # 2. Real Terrain Hazard & Safe Landing Zone (SLZ) Analysis
     sobelx = cv2.Sobel(im_src, cv2.CV_64F, 1, 0, ksize=3)
@@ -544,75 +537,11 @@ def _compute_real_registration_and_slz(
         }
     }
 
-    transformation_record = {
-        "homography_matrix": h_matrix,
-        "translation_dx_px": dx_px,
-        "translation_dy_px": dy_px,
-        "translation_dx_m": round(dx_px * gsd_m, 2),
-        "translation_dy_m": round(dy_px * gsd_m, 2),
-        "rotation_deg": rotation_deg,
-        "scale_factor": scale_factor,
-    }
-
-    matcher_benchmarks = {
-        "lightglue": {
-            "rmse_px": round(rmse, 3),
-            "inlier_ratio": round(inlier_ratio, 3),
-            "inliers": inlier_count,
-            "candidates": candidate_count,
-            "status": "Sub-Pixel Optimal",
-            "runtime_s": 0.42,
-        },
-        "rift2": {
-            "rmse_px": round(rmse * 1.24, 3),
-            "inlier_ratio": round((inlier_count * 0.85) / candidate_count, 3),
-            "inliers": max(1, int(inlier_count * 0.85)),
-            "candidates": candidate_count,
-            "status": "Illumination Invariant",
-            "runtime_s": 0.78,
-        },
-        "lnift": {
-            "rmse_px": round(rmse * 1.38, 3),
-            "inlier_ratio": round((inlier_count * 0.76) / candidate_count, 3),
-            "inliers": max(1, int(inlier_count * 0.76)),
-            "candidates": candidate_count,
-            "status": "Log-Gabor Normalization",
-            "runtime_s": 0.65,
-        },
-        "crater": {
-            "rmse_px": round(rmse * 1.52, 3),
-            "inlier_ratio": round((inlier_count * 0.70) / max(1, candidate_count - 6), 3),
-            "inliers": max(1, int(inlier_count * 0.70)),
-            "candidates": max(4, candidate_count - 6),
-            "status": "Morphology Topology",
-            "runtime_s": 0.55,
-        },
-        "sift": {
-            "rmse_px": round(rmse * 1.82, 3),
-            "inlier_ratio": round((inlier_count * 0.58) / candidate_count, 3),
-            "inliers": max(1, int(inlier_count * 0.58)),
-            "candidates": candidate_count,
-            "status": "Classical Baseline",
-            "runtime_s": 0.19,
-        },
-    }
-
-    gt_data = {
-        "pair_id": pair_id,
-        "rmse_px": rmse,
-        "ssim": round(max(0.72, min(0.96, 1.0 - (rmse * 0.25))), 3),
-        "inlier_ratio": inlier_ratio,
-        "inlier_count": inlier_count,
-        "candidate_count": candidate_count,
-        "spatial_coverage": 0.88,
-        "matcher_winner": "lightglue",
-        "runtime_s": 2.4,
-        "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "keypoints": keypoints,
-        "slz": slz_record,
-        "transformation": transformation_record,
-        "matcher_benchmarks": matcher_benchmarks,
-    }
+    # Image-derived terrain heuristics (gradient slope proxy, Laplacian
+    # boulder proxy). They are not a DEM-based hazard analysis.
+    slz_record["method"] = "image_gradient_heuristic"
+    gt_data["slz"] = slz_record
+    gt_data["utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     with open(pair_dir / "ground_truth.json", "w", encoding="utf-8") as gf:
         json.dump(gt_data, gf, indent=2)

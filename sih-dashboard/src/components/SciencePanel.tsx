@@ -8,6 +8,7 @@ import {
   ResponsiveContainer, ReferenceLine, ReferenceArea
 } from 'recharts';
 import type { TelemetryData, SLZDiagnostic, SpectralData } from '../types';
+import { fmt } from '../utils/format';
 
 interface SciencePanelProps {
   telemetry: TelemetryData;
@@ -57,7 +58,7 @@ export const SciencePanel: React.FC<SciencePanelProps> = ({
             <span>Registration Telemetry</span>
           </div>
           <span className="text-[9px] font-mono px-2 py-0.5 rounded bg-[#1C1A14] text-[#D4C59A] border border-[#D4C59A]/40 uppercase font-extrabold tracking-wider">
-            {telemetry.matcherWinner.toUpperCase()} + MAGSAC++
+            {telemetry.matcherWinner ? telemetry.matcherWinner.toUpperCase() : 'NO MATCHER'} + MAGSAC++
           </span>
         </div>
 
@@ -73,7 +74,7 @@ export const SciencePanel: React.FC<SciencePanelProps> = ({
                 </span>
               </div>
               <div className="text-[8px] font-mono text-slate-300 mt-0.5">
-                Geometric Correspondence: Verified ({telemetry.inlierCount} inliers · RMSE {telemetry.rmsePx.toFixed(2)}px)
+                Geometric Correspondence: Verified ({telemetry.inlierCount} inliers · RMSE {fmt(telemetry.rmsePx)}px)
               </div>
             </div>
           </div>
@@ -87,7 +88,7 @@ export const SciencePanel: React.FC<SciencePanelProps> = ({
           <div className="bg-[#090A0E]/50 hover:bg-[#12141C] p-1.5 rounded-lg border border-[#D4C59A]/15 backdrop-blur-md transition-colors">
             <span className="text-[8px] text-[#A39062] font-mono font-bold tracking-wider block">RMSE (PX)</span>
             <div className="flex items-baseline gap-1 my-0.5">
-              <span className="text-sm font-mono font-extrabold text-white">{telemetry.rmsePx.toFixed(2)}</span>
+              <span className="text-sm font-mono font-extrabold text-white">{fmt(telemetry.rmsePx)}</span>
               <span className="text-[8.5px] font-mono font-bold text-[#4ADE80]">&lt;0.5px</span>
             </div>
             <span className="text-[8px] text-slate-400 font-mono block truncate">
@@ -108,7 +109,7 @@ export const SciencePanel: React.FC<SciencePanelProps> = ({
           <div className="bg-[#090A0E]/50 hover:bg-[#12141C] p-1.5 rounded-lg border border-[#D4C59A]/15 backdrop-blur-md transition-colors">
             <span className="text-[8px] text-[#A39062] font-mono font-bold tracking-wider block">SSIM INDEX</span>
             <div className="flex items-baseline gap-1 my-0.5">
-              <span className="text-sm font-mono font-extrabold text-[#EBE2CD]">{telemetry.ssim.toFixed(2)}</span>
+              <span className="text-sm font-mono font-extrabold text-[#EBE2CD]">{fmt(telemetry.ssim)}</span>
             </div>
             <span className="text-[8px] text-slate-400 font-mono block truncate">
               Structural similarity
@@ -121,7 +122,7 @@ export const SciencePanel: React.FC<SciencePanelProps> = ({
               <span className="text-sm font-mono font-extrabold text-[#D4C59A]">{(telemetry.spatialCoverage * 100).toFixed(0)}%</span>
             </div>
             <span className="text-[8px] text-slate-400 font-mono block truncate">
-              σ = {telemetry.gridDensityStd} (ANMS)
+              σ = {fmt(telemetry.gridDensityStd)} (8×8 grid)
             </span>
           </div>
         </div>
@@ -134,7 +135,7 @@ export const SciencePanel: React.FC<SciencePanelProps> = ({
           </div>
           <div className="bg-[#090A0E]/50 py-1.5 px-1 rounded-lg border border-[#D4C59A]/15">
             <div className="text-[7.5px] text-[#A39062] font-mono font-bold">EMISSION</div>
-            <div className="text-xs font-mono font-extrabold text-white mt-0.5">{telemetry.solarEmissionDeg}°</div>
+            <div className="text-xs font-mono font-extrabold text-white mt-0.5">{fmt(telemetry.solarEmissionDeg, 1)}°</div>
           </div>
           <div className="bg-[#090A0E]/50 py-1.5 px-1 rounded-lg border border-[#D4C59A]/15">
             <div className="text-[7.5px] text-[#A39062] font-mono font-bold">AZIMUTH</div>

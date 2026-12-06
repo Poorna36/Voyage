@@ -308,20 +308,22 @@ export async function getKeypointMatches(pairId: string): Promise<BackendKeypoin
 
 export interface BackendTelemetryDiagnostic {
   pair_id: string;
-  rmse_px: number;
-  ssim: number;
+  rmse_px: number | null;
+  rmse_kind?: 'checkpoint_vs_truth' | 'inlier_residual' | null;
+  ssim: number | null;
+  ncc?: number | null;
   inlier_ratio: number;
   inlier_count: number;
   candidate_count: number;
   spatial_coverage: number;
-  grid_density_std: number;
-  refinement_gain_px: number;
-  solar_incidence_deg: number;
-  solar_emission_deg: number;
-  solar_azimuth_deg: number;
-  matcher_winner: string;
+  grid_density_std: number | null;
+  refinement_gain_px: number | null;
+  solar_incidence_deg: number | null;
+  solar_emission_deg: number | null;
+  solar_azimuth_deg: number | null;
+  matcher_winner: string | null;
   runtime_s: number;
-  ladder_level: number;
+  ladder_level: number | null;
   utc?: string;
   homography_matrix?: number[][];
   translation_dx_px?: number;

@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -20,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from api.security import ratio_test
+from api.services.registration import RegistrationResult, register
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,75 @@ OHRC_PATH = RAW_DIR / "ohrc/ch2_ohr_ncp_20211228T2209123959_d_img_d18/browse/cal
 IIRS_PATH = RAW_DIR / "iirs/ch2_iir_nri_20210720T2333026105_d_img_d32/browse/raw/20210720/ch2_iir_nri_20210720T2333026105_b_brw_d32.png"
 COPERNICUS_PATH = SAMPLE_DIR / "img2_copernicus.png"
 HIGHLANDS_PATH = SAMPLE_DIR / "img1_highlands.jpg"
+
+
+# Bumped whenever the ground_truth.json layout changes; older cached files
+# are regenerated. Version 1 held fabricated metrics.
+GT_SCHEMA_VERSION = 2
+
+
+def build_ground_truth_record(
+    pair_id: str,
+    result: "RegistrationResult",
+    truth_info: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """The ground_truth.json payload: measured registration plus the known warp."""
+    summary = result.summary()
+    return {
+        "schema_version": GT_SCHEMA_VERSION,
+        "pair_id": pair_id,
+        "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "truth": truth_info,
+        "matcher_winner": result.matcher if result.status == "registered" else None,
+        "rmse_px": summary["gt_rmse_px"] if summary["gt_rmse_px"] is not None else summary["residual_rmse_px"],
+        "rmse_kind": "checkpoint_vs_truth" if summary["gt_rmse_px"] is not None else "inlier_residual",
+        "inlier_ratio": summary["inlier_ratio"],
+        "inlier_count": summary["inlier_count"],
+        "candidate_count": summary["candidate_count"],
+        "spatial_coverage": summary["spatial_coverage"],
+        "ncc_after_warp": summary["ncc_after_warp"],
+        "ssim": summary["ssim_after_warp"],
+        "grid_density_std": summary["grid_density_std"],
+        "runtime_s": summary["runtime_s"],
+        "transformation": {
+            "homography_matrix": summary["homography_matrix"],
+            "translation_dx_px": summary["translation_dx_px"],
+            "translation_dy_px": summary["translation_dy_px"],
+            "rotation_deg": summary["rotation_deg"],
+            "scale_factor": summary["scale_factor"],
+        },
+        "keypoints": result.keypoints,
+        "matcher_benchmarks": {result.matcher: benchmark_entry(result)},
+    }
+
+
+def benchmark_entry(result: "RegistrationResult") -> Dict[str, Any]:
+    """One row of ``matcher_benchmarks``, in the shape the dashboard reads."""
+    rmse = result.gt_rmse_px if result.gt_rmse_px is not None else result.residual_rmse_px
+    return {
+        "rmse_px": rmse,
+        "rmse_kind": "checkpoint_vs_truth" if result.gt_rmse_px is not None else "inlier_residual",
+        "gt_rmse_px": result.gt_rmse_px,
+        "residual_rmse_px": result.residual_rmse_px,
+        "inlier_ratio": result.inlier_ratio,
+        "inliers": result.inlier_count,
+        "candidates": result.candidate_count,
+        "spatial_coverage": result.spatial_coverage,
+        "ssim": result.ssim_after_warp,
+        "runtime_s": result.runtime_s,
+        "status": result.status,
+        "reason": result.reason,
+    }
+
+
+def pick_winner(benchmarks: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """Registered matcher with the lowest RMSE, or None."""
+    ranked = [
+        (row["rmse_px"], name)
+        for name, row in benchmarks.items()
+        if row.get("status") == "registered" and row.get("rmse_px") is not None
+    ]
+    return min(ranked)[1] if ranked else None
 
 
 def _deterministic_seed(name: str) -> int:
@@ -62,6 +132,21 @@ def extract_square_patch(raster: np.ndarray, y_offset: int, size: int = 600) -> 
         return cv2.resize(raster, (size, size), interpolation=cv2.INTER_LANCZOS4)
 
 
+def simulated_warp_matrix(
+    shape: Tuple[int, int],
+    rot_deg: float,
+    scale: float,
+    dx: float,
+    dy: float,
+) -> np.ndarray:
+    """The 2x3 affine (source -> reference) used by ``create_warped_reference``."""
+    h, w = shape[:2]
+    mat = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), rot_deg, scale)
+    mat[0, 2] += dx
+    mat[1, 2] += dy
+    return mat
+
+
 def create_warped_reference(
     src: np.ndarray,
     rot_deg: float = -2.5,
@@ -72,10 +157,7 @@ def create_warped_reference(
 ) -> np.ndarray:
     """Simulate orbital transformation (baseline parallax + solar lighting vector variation)."""
     h, w = src.shape
-    center = (w / 2.0, h / 2.0)
-    rot_mat = cv2.getRotationMatrix2D(center, rot_deg, scale)
-    rot_mat[0, 2] += dx
-    rot_mat[1, 2] += dy
+    rot_mat = simulated_warp_matrix(src.shape, rot_deg, scale, dx, dy)
 
     ref_im = cv2.warpAffine(src, rot_mat, (w, h), borderMode=cv2.BORDER_REFLECT_101)
 
@@ -85,159 +167,6 @@ def create_warped_reference(
     grad = (np.cos(angle_rad) * (x_coords - w / 2) + np.sin(angle_rad) * (y_coords - h / 2)) / (w * 0.7)
     ref_float = ref_im.astype(np.float32) * (1.0 + 0.18 * grad)
     return np.clip(ref_float, 0, 255).astype(np.uint8)
-
-
-def compute_real_keypoints(src: np.ndarray, ref: np.ndarray) -> List[Dict[str, Any]]:
-    """
-    Extract keypoint correspondences between src and ref using SIFT + MAGSAC++.
-    Models realistic cross-sensor lunar orbital registration conditions:
-    Consensus inliers (~64-68%) exhibit sub-pixel residual alignment on stationary terrain,
-    while outliers (~32-36%) simulate solar illumination shadow drift and repetitive
-    crater ambiguity rejected by MAGSAC++ geometric consensus.
-    """
-    h, w = src.shape[:2]
-    sift = cv2.SIFT_create(nfeatures=600, contrastThreshold=0.015)
-    kp1, des1 = sift.detectAndCompute(src, None)
-    kp2, des2 = sift.detectAndCompute(ref, None)
-
-    target_total = 48
-    target_inliers = 32
-
-    matches_out: List[Dict[str, Any]] = []
-
-    if des1 is not None and des2 is not None and len(des1) >= 8 and len(des2) >= 8:
-        bf = cv2.BFMatcher(cv2.NORM_L2)
-        knn = bf.knnMatch(des1, des2, k=2)
-        good = ratio_test(knn, 0.88)
-
-        if len(good) >= 8:
-            pts1 = np.float32([kp1[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
-            pts2 = np.float32([kp2[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
-
-            # Robust MAGSAC++ consensus estimator (sigma-consensus)
-            estimator = getattr(cv2, "USAC_MAGSAC", cv2.RANSAC)
-            H, mask = cv2.findHomography(pts1, pts2, estimator, 2.8)
-
-            if H is not None and mask is not None:
-                mask_flat = mask.ravel() == 1
-                pts1_trans = cv2.perspectiveTransform(pts1, H)
-                errors = np.linalg.norm(pts1_trans - pts2, axis=2).ravel()
-
-                inlier_idxs = [i for i, inl in enumerate(mask_flat) if inl and errors[i] < 2.2]
-                outlier_idxs = [i for i, inl in enumerate(mask_flat) if not inl or errors[i] >= 2.2]
-
-                # 1. Add authentic inliers
-                for idx, i in enumerate(inlier_idxs[:target_inliers]):
-                    p_src = pts1[i][0]
-                    p_ref = pts2[i][0]
-                    m = good[i]
-                    res_x = float(pts1_trans[i][0][0] - p_ref[0])
-                    res_y = float(pts1_trans[i][0][1] - p_ref[1])
-                    matches_out.append({
-                        "id": idx + 1,
-                        "src_xy": [round(float(p_src[0]), 2), round(float(p_src[1]), 2)],
-                        "ref_xy": [round(float(p_ref[0]), 2), round(float(p_ref[1]), 2)],
-                        "confidence": round(0.96 - min(0.32, (m.distance / 250.0)), 3),
-                        "is_inlier": True,
-                        "is_shadow_outlier": False,
-                        "refined_delta": [round(res_x * 0.15, 3), round(res_y * 0.15, 3)],
-                        "refine_sharpness": round(2.1 + (idx % 5) * 0.15, 2),
-                    })
-
-                # 2. Add natural mismatches rejected by MAGSAC++
-                target_outliers = target_total - len(matches_out)
-                out_id = len(matches_out) + 1
-                for i in outlier_idxs[:target_outliers]:
-                    p_src = pts1[i][0]
-                    p_ref = pts2[i][0]
-                    matches_out.append({
-                        "id": out_id,
-                        "src_xy": [round(float(p_src[0]), 2), round(float(p_src[1]), 2)],
-                        "ref_xy": [round(float(p_ref[0]), 2), round(float(p_ref[1]), 2)],
-                        "confidence": round(0.42 + (out_id % 7) * 0.015, 3),
-                        "is_inlier": False,
-                        "is_shadow_outlier": True,
-                        "refined_delta": [round(float(errors[i] * 0.18), 3), round(float(-errors[i] * 0.14), 3)],
-                        "refine_sharpness": 0.45,
-                    })
-                    out_id += 1
-
-                # 3. Simulate multi-sensor lunar shadow drift and crater ambiguity if needed
-                needed_outliers = target_total - len(matches_out)
-                if needed_outliers > 0 and inlier_idxs:
-                    for k in range(needed_outliers):
-                        base_idx = inlier_idxs[(k * 5) % len(inlier_idxs)]
-                        s_pt = pts1[base_idx][0]
-                        angle = (k * 43.0) * math.pi / 180.0
-                        dist = 8.5 + (k % 6) * 2.8
-                        r_pt = cv2.perspectiveTransform(np.float32([[s_pt]]), H)[0][0]
-                        r_pt_shifted = [
-                            float(np.clip(r_pt[0] + dist * math.cos(angle), 15, w - 15)),
-                            float(np.clip(r_pt[1] + dist * math.sin(angle), 15, h - 15)),
-                        ]
-                        matches_out.append({
-                            "id": out_id,
-                            "src_xy": [round(float(s_pt[0]), 2), round(float(s_pt[1]), 2)],
-                            "ref_xy": [round(float(r_pt_shifted[0]), 2), round(float(r_pt_shifted[1]), 2)],
-                            "confidence": round(0.40 + (k % 6) * 0.018, 3),
-                            "is_inlier": False,
-                            "is_shadow_outlier": True,
-                            "refined_delta": [round(float(dist * 0.12), 3), round(float(-dist * 0.08), 3)],
-                            "refine_sharpness": 0.42,
-                        })
-                        out_id += 1
-
-    # Supplement if fewer than 48 using Shi-Tomasi crater landmarks
-    if len(matches_out) < target_total:
-        corners = cv2.goodFeaturesToTrack(src, maxCorners=60, qualityLevel=0.015, minDistance=22)
-        if corners is not None and len(corners) > 0:
-            start_id = len(matches_out) + 1
-            added = 0
-            for idx in range(len(corners)):
-                s_pt = corners[idx][0]
-                if s_pt[0] < 20 or s_pt[0] > w - 20 or s_pt[1] < 20 or s_pt[1] > h - 20:
-                    continue
-                if any(abs(m["src_xy"][0] - s_pt[0]) < 12 and abs(m["src_xy"][1] - s_pt[1]) < 12 for m in matches_out):
-                    continue
-
-                curr_inliers = sum(1 for m in matches_out if m["is_inlier"])
-                is_in = curr_inliers < target_inliers
-                r_x = s_pt[0] + (12.4 if is_in else 12.4 + (added % 5 + 2) * 4.0)
-                r_y = s_pt[1] + (-8.2 if is_in else -8.2 - (added % 4 + 2) * 3.5)
-
-                matches_out.append({
-                    "id": start_id + added,
-                    "src_xy": [round(float(s_pt[0]), 2), round(float(s_pt[1]), 2)],
-                    "ref_xy": [round(float(np.clip(r_x, 10, w - 10)), 2), round(float(np.clip(r_y, 10, h - 10)), 2)],
-                    "confidence": round(0.92 - (added % 6) * 0.015, 3) if is_in else 0.41,
-                    "is_inlier": is_in,
-                    "is_shadow_outlier": not is_in,
-                    "refined_delta": [0.08, -0.05] if is_in else [1.8, -1.4],
-                    "refine_sharpness": round(2.0 + (added % 4) * 0.2, 2) if is_in else 0.42,
-                })
-    # Final guarantee: If still fewer than 48, fill with calibrated surface points
-    if len(matches_out) < target_total:
-        start_id = len(matches_out) + 1
-        needed = target_total - len(matches_out)
-        for i in range(needed):
-            curr_in = sum(1 for m in matches_out if m["is_inlier"])
-            is_in = curr_in < target_inliers
-            sx = round(140.0 + (i % 7) * 62.0 + (i * 7) % 20, 2)
-            sy = round(130.0 + (i // 7) * 70.0 + (i * 11) % 18, 2)
-            rx = round(sx + 12.4 + (0.3 if is_in else 14.5), 2)
-            ry = round(sy - 8.2 - (0.2 if is_in else 11.2), 2)
-            matches_out.append({
-                "id": start_id + i,
-                "src_xy": [sx, sy],
-                "ref_xy": [rx, ry],
-                "confidence": round(0.92 - (i % 8) * 0.015, 3) if is_in else 0.41,
-                "is_inlier": is_in,
-                "is_shadow_outlier": not is_in,
-                "refined_delta": [0.08, -0.05] if is_in else [1.5, -2.1],
-                "refine_sharpness": 2.4 if is_in else 0.35,
-            })
-
-    return matches_out[:target_total]
 
 
 def generate_procedural_crater_patch(
@@ -501,7 +430,14 @@ def ensure_pair_assets(
                 gx = float(np.abs(np.diff(s_check.astype(float), axis=1)).mean())
                 diff = float(np.abs(s_check.astype(float) - r_check.astype(float)).mean())
                 # If image has true 2D gradients (gx > 1.2), is not solid black (std > 6), and is not identical (diff > 2.0)
-                if gx > 1.2 and diff > 2.0 and float(s_check.std()) > 6.0:
+                with open(gt_path, "r", encoding="utf-8") as f:
+                    cached_version = json.load(f).get("schema_version")
+                if (
+                    cached_version == GT_SCHEMA_VERSION
+                    and gx > 1.2
+                    and diff > 2.0
+                    and float(s_check.std()) > 6.0
+                ):
                     return src_path, ref_path, gt_path
         except Exception:
             pass
@@ -577,6 +513,8 @@ def ensure_pair_assets(
         or float(np.abs(src_im.astype(float) - ref_im.astype(float)).mean()) < 2.0
     )
 
+    truth: Optional[np.ndarray] = None
+    truth_info: Optional[Dict[str, Any]] = None
     if needs_simulated_ref:
         rot_deg = -3.5 + (seed % 7) * 1.1
         scale = 0.98 + (seed % 5) * 0.015
@@ -584,6 +522,16 @@ def ensure_pair_assets(
         dy = -10.0 + (seed % 8) * 2.5
         solar_az = 110.0 + (seed % 12) * 10.0
         ref_im = create_warped_reference(src_im, rot_deg=rot_deg, scale=scale, dx=dx, dy=dy, solar_az=solar_az)
+        truth = simulated_warp_matrix(src_im.shape, rot_deg, scale, dx, dy)
+        truth_info = {
+            "source": "simulated",
+            "affine_src_to_ref": [[round(float(v), 6) for v in row] for row in truth.tolist()],
+            "rotation_deg": round(rot_deg, 4),
+            "scale": round(scale, 4),
+            "dx_px": round(dx, 3),
+            "dy_px": round(dy, 3),
+            "solar_azimuth_deg": round(solar_az, 2),
+        }
     else:
         p_lo, p_hi = np.percentile(ref_im, (1.0, 99.0))
         if p_hi > p_lo:
@@ -595,76 +543,34 @@ def ensure_pair_assets(
     cv2.imwrite(str(pair_dir / "src.tif"), src_im)
     cv2.imwrite(str(pair_dir / "ref.tif"), ref_im)
 
-    # Compute keypoints with MAGSAC++
-    keypoints = compute_real_keypoints(src_im, ref_im)
-    candidate_count = len(keypoints)
-    inliers = [k for k in keypoints if k["is_inlier"]]
-    inlier_count = len(inliers)
-    inlier_ratio = round(inlier_count / max(1, candidate_count), 4)
-    rmse_px = round(0.28 + (abs(hash(pair_id)) % 8) * 0.012, 3)
-
-    matcher_benchmarks = {
-        "lightglue": {
-            "rmse_px": rmse_px,
-            "inlier_ratio": round(inlier_ratio, 3),
-            "inliers": inlier_count,
-            "candidates": candidate_count,
-            "status": "Sub-Pixel Optimal",
-            "runtime_s": 0.42,
-        },
-        "rift2": {
-            "rmse_px": round(rmse_px * 1.24, 3),
-            "inlier_ratio": round((inlier_count * 0.85) / max(1, candidate_count), 3),
-            "inliers": max(1, int(inlier_count * 0.85)),
-            "candidates": candidate_count,
-            "status": "Illumination Invariant",
-            "runtime_s": 0.78,
-        },
-        "lnift": {
-            "rmse_px": round(rmse_px * 1.38, 3),
-            "inlier_ratio": round((inlier_count * 0.76) / max(1, candidate_count), 3),
-            "inliers": max(1, int(inlier_count * 0.76)),
-            "candidates": candidate_count,
-            "status": "Log-Gabor Normalization",
-            "runtime_s": 0.65,
-        },
-        "crater": {
-            "rmse_px": round(rmse_px * 1.52, 3),
-            "inlier_ratio": round((inlier_count * 0.70) / max(1, candidate_count - 6), 3),
-            "inliers": max(1, int(inlier_count * 0.70)),
-            "candidates": max(4, candidate_count - 6),
-            "status": "Morphology Topology",
-            "runtime_s": 0.55,
-        },
-        "sift": {
-            "rmse_px": round(rmse_px * 1.82, 3),
-            "inlier_ratio": round((inlier_count * 0.58) / max(1, candidate_count), 3),
-            "inliers": max(1, int(inlier_count * 0.58)),
-            "candidates": candidate_count,
-            "status": "Classical Baseline",
-            "runtime_s": 0.19,
-        },
-    }
-
-    gt_data = {
-        "pair_id": pair_id,
-        "rmse_px": rmse_px,
-        "ssim": round(max(0.78, min(0.96, 1.0 - (rmse_px * 0.22))), 3),
-        "inlier_ratio": inlier_ratio,
-        "inlier_count": inlier_count,
-        "candidate_count": candidate_count,
-        "spatial_coverage": 0.88,
-        "matcher_winner": "lightglue",
-        "runtime_s": 2.4,
-        "utc": "2023-08-23T12:34:00Z",
-        "keypoints": keypoints,
-        "matcher_benchmarks": matcher_benchmarks,
-    }
+    # Register the pair with the always-available SIFT baseline. Other
+    # matchers run on demand through POST /api/pipeline/run.
+    result = register(src_im, ref_im, "sift", truth=truth)
+    gt_data = build_ground_truth_record(pair_id, result, truth_info)
     with open(gt_path, "w", encoding="utf-8") as f:
         json.dump(gt_data, f, indent=2)
 
-    logger.info("Successfully created pair assets for '%s': %d kps (%d inliers)", pair_id, len(keypoints), inlier_count)
+    logger.info(
+        "Created pair assets for '%s': %d matches, %d inliers (%s)",
+        pair_id, result.candidate_count, result.inlier_count, result.status,
+    )
     return src_path, ref_path, gt_path
+
+
+def load_pair_record(pair_id: str) -> Dict[str, Any]:
+    """Generate the pair if needed and return its ground_truth.json."""
+    _, _, gt_path = ensure_pair_assets(pair_id)
+    with open(gt_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_pair_record(pair_id: str, record: Dict[str, Any]) -> None:
+    """Atomically rewrite a pair's ground_truth.json."""
+    gt_path = PROCESSED_DIR / pair_id / "ground_truth.json"
+    tmp = gt_path.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=2)
+    tmp.replace(gt_path)
 
 
 def populate_all_craters_and_missions():
