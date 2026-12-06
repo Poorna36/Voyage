@@ -10,8 +10,8 @@ import {
   checkHealth,
   listPairs,
   getDatasetStats,
-  getMatchersConfig,
-  updateMatchersConfig,
+  getMatcherParams,
+  saveMatcherParams,
   getPipelineHistory,
   getSensorConfig,
   runPipeline,
@@ -21,7 +21,7 @@ import {
   getKeypointMatches,
   type PairSummary,
   type DatasetStats,
-  type MatchersConfig,
+  type MatcherParamsResponse,
   type PipelineResult,
   type PipelineRunRequest,
   type BackendSLZDiagnostic,
@@ -29,7 +29,7 @@ import {
   type BackendKeypointMatch,
   type BackendCraterDetail,
 } from '../services/api';
-import type { CraterDetail } from '../types';
+import type { CraterDetail, MatcherParameters } from '../types';
 
 export interface BackendData {
   isBackendOnline: boolean;
@@ -38,11 +38,11 @@ export interface BackendData {
   craters: CraterDetail[];
   backendPairs: PairSummary[];
   datasetStats: DatasetStats | null;
-  matcherConfig: MatchersConfig | null;
+  matcherParams: MatcherParamsResponse | null;
   pipelineHistory: PipelineResult[];
   lastPipelineResult: PipelineResult | null;
   fetchSensorConfig: (sensorName: string) => Promise<Record<string, unknown> | null>;
-  saveMatcherConfig: (config: MatchersConfig) => Promise<boolean>;
+  saveMatcherConfig: (values: MatcherParameters, apiKey: string, reset?: boolean) => Promise<string | null>;
   runPipelineOnPair: (request: PipelineRunRequest) => Promise<PipelineResult | null>;
   fetchSlzData: (sceneId: string) => Promise<BackendSLZDiagnostic | null>;
   fetchSpectralData: (sceneId: string) => Promise<BackendSpectralData | null>;
@@ -57,7 +57,7 @@ export function useBackendData(): BackendData {
   const [craters, setCraters] = useState<CraterDetail[]>([]);
   const [backendPairs, setBackendPairs] = useState<PairSummary[]>([]);
   const [datasetStats, setDatasetStats] = useState<DatasetStats | null>(null);
-  const [matcherConfig, setMatcherConfig] = useState<MatchersConfig | null>(null);
+  const [matcherParams, setMatcherParams] = useState<MatcherParamsResponse | null>(null);
   const [pipelineHistory, setPipelineHistory] = useState<PipelineResult[]>([]);
   const [lastPipelineResult, setLastPipelineResult] = useState<PipelineResult | null>(null);
   const mountedRef = useRef(true);
@@ -80,7 +80,7 @@ export function useBackendData(): BackendData {
         getCraterCatalog(),
         listPairs(),
         getDatasetStats(),
-        getMatchersConfig(),
+        getMatcherParams(),
         getPipelineHistory(),
       ]);
 
@@ -117,7 +117,7 @@ export function useBackendData(): BackendData {
 
       if (pairs) setBackendPairs(pairs);
       if (stats) setDatasetStats(stats);
-      if (matchers) setMatcherConfig(matchers);
+      if (matchers) setMatcherParams(matchers);
       if (history) setPipelineHistory(history);
     }
 
@@ -150,14 +150,14 @@ export function useBackendData(): BackendData {
     return getSensorConfig(sensorName);
   }, []);
 
-  const saveMatcherConfig = useCallback(async (newConfig: MatchersConfig) => {
-    const res = await updateMatchersConfig(newConfig);
-    if (res && (res as any).status === 'success') {
-      setMatcherConfig(newConfig);
-      return true;
-    }
-    return false;
-  }, []);
+  const saveMatcherConfig = useCallback(
+    async (values: MatcherParameters, apiKey: string, reset = false) => {
+      const { data, error } = await saveMatcherParams(values, apiKey, reset);
+      if (data) setMatcherParams(data);
+      return error;
+    },
+    [],
+  );
 
   const runPipelineOnPair = useCallback(async (request: PipelineRunRequest) => {
     const result = await runPipeline(request);
@@ -187,7 +187,7 @@ export function useBackendData(): BackendData {
     craters,
     backendPairs,
     datasetStats,
-    matcherConfig,
+    matcherParams,
     pipelineHistory,
     lastPipelineResult,
     fetchSensorConfig,

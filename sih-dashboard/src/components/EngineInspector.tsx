@@ -20,12 +20,35 @@ interface EngineInspectorProps {
   onOptionsChange: (opts: PipelineOptions) => void;
   matcherParams: MatcherParameters;
   onUpdateMatcherParams: (params: MatcherParameters) => void;
-  onSaveMatcherConfig: (params: any) => Promise<boolean>;
+  /** Resolves to an error message, or null on success. */
+  onSaveMatcherConfig: (params: MatcherParameters, apiKey: string, reset?: boolean) => Promise<string | null>;
+  availableCraterWeights: string[];
+  hasOverrides: boolean;
   pairs: DatasetPair[];
   stats: DatasetStats | null;
   selectedPairId?: string;
   onSelectPair?: (pairId: string) => void;
 }
+
+const SLIDERS: {
+  matcher: keyof MatcherParameters;
+  name: string;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+}[] = [
+  { matcher: 'sift', name: 'lowe_ratio', label: 'SIFT Lowe ratio', min: 0.5, max: 0.95, step: 0.01 },
+  { matcher: 'sift', name: 'keypoint_budget', label: 'SIFT keypoint budget', min: 200, max: 8000, step: 100, unit: 'pts' },
+  { matcher: 'rift2', name: 'num_scales', label: 'RIFT2 log-Gabor scales', min: 2, max: 8, step: 1 },
+  { matcher: 'rift2', name: 'num_orientations', label: 'RIFT2 orientations', min: 4, max: 12, step: 1 },
+  { matcher: 'rift2', name: 'keypoint_budget', label: 'RIFT2 keypoint budget', min: 200, max: 8000, step: 100, unit: 'pts' },
+  { matcher: 'lnift', name: 'keypoint_budget', label: 'LNIFT keypoint budget', min: 200, max: 8000, step: 100, unit: 'pts' },
+  { matcher: 'lightglue', name: 'max_keypoints', label: 'SuperPoint max keypoints', min: 256, max: 8192, step: 128, unit: 'pts' },
+  { matcher: 'crater', name: 'density_gate', label: 'Crater density gate', min: 0, max: 20, step: 0.5, unit: '/km²' },
+  { matcher: 'crater', name: 'min_crater_diameter_px', label: 'Min crater diameter', min: 4, max: 200, step: 1, unit: 'px' },
+];
 
 /**
  * Recursively scans all files and directories from drag-and-drop DataTransfer.
@@ -105,6 +128,8 @@ export const EngineInspector: React.FC<EngineInspectorProps> = ({
   matcherParams,
   onUpdateMatcherParams,
   onSaveMatcherConfig,
+  availableCraterWeights,
+  hasOverrides,
   pairs,
   stats,
   selectedPairId,
@@ -113,6 +138,8 @@ export const EngineInspector: React.FC<EngineInspectorProps> = ({
   const [activeTab, setActiveTab] = useState<'engine' | 'ingest'>('engine');
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [apiKey, setApiKey] = useState<string>(() => sessionStorage.getItem('voyage_api_key') || '');
   const [dragOver, setDragOver] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -120,12 +147,16 @@ export const EngineInspector: React.FC<EngineInspectorProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSave = async () => {
+  const handleSave = async (reset = false) => {
     setIsSaving(true);
     setSaveSuccess(false);
+    setSaveError(null);
+    sessionStorage.setItem('voyage_api_key', apiKey);
     try {
-      const ok = await onSaveMatcherConfig(matcherParams);
-      if (ok) {
+      const error = await onSaveMatcherConfig(matcherParams, apiKey, reset);
+      if (error) {
+        setSaveError(error);
+      } else {
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 2500);
       }
@@ -256,6 +287,7 @@ export const EngineInspector: React.FC<EngineInspectorProps> = ({
                 {[
                   { id: 'sift', name: 'SIFT + MAGSAC++', desc: 'Scale-space Gaussian keypoints with robust homography' },
                   { id: 'rift2', name: 'RIFT2 (Phase Congruency)', desc: 'Invariant to extreme solar incidence & cross-sensor disparities' },
+                  { id: 'lnift', name: 'LNIFT (Log-Normalized)', desc: 'Local normalized intensity features for radiometric differences' },
                   { id: 'lightglue', name: 'SuperPoint + LightGlue', desc: 'Deep learned keypoints & attention-based graph neural matching' },
                   { id: 'crater', name: 'Crater Ring Topology (YOLO)', desc: 'Geometric ellipse fitting for cratered polar terrain' },
                 ].map((algo) => {
@@ -287,126 +319,116 @@ export const EngineInspector: React.FC<EngineInspectorProps> = ({
               </div>
             </div>
 
-            {/* Live Hyperparameters Sliders */}
+            {/* Matcher parameters (configs/matchers.yaml + dashboard overrides) */}
             <div className="space-y-3 pt-2 border-t border-white/10">
               <div className="text-[10px] font-bold text-white/40 uppercase tracking-wider">
-                Algorithm Hyperparameters (configs/matchers.yaml)
+                Matcher Parameters {hasOverrides ? '(overrides active)' : '(configs/matchers.yaml)'}
               </div>
 
-              {/* SIFT Lowe's Ratio */}
-              <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/5 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-white/80 font-medium">SIFT Lowe&apos;s Ratio</span>
-                  <span className="font-mono font-bold text-[#2997FF]">{matcherParams.sift.ratio_thresh}</span>
-                </div>
-                <input
-                  type="range"
-                  min="0.50"
-                  max="0.95"
-                  step="0.01"
-                  value={matcherParams.sift.ratio_thresh}
-                  onChange={(e) =>
-                    onUpdateMatcherParams({
-                      ...matcherParams,
-                      sift: { ...matcherParams.sift, ratio_thresh: parseFloat(e.target.value) },
-                    })
-                  }
-                  className="w-full accent-[#2997FF] cursor-pointer"
-                />
-              </div>
+              {SLIDERS.map((sl) => {
+                const group = matcherParams[sl.matcher] as unknown as Record<string, number>;
+                const value = group[sl.name];
+                return (
+                  <div key={`${sl.matcher}.${sl.name}`} className="p-3 rounded-2xl bg-white/[0.02] border border-white/5 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-white/80 font-medium">{sl.label}</span>
+                      <span className="font-mono font-bold text-[#2997FF]">{value}{sl.unit ? ` ${sl.unit}` : ''}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={sl.min}
+                      max={sl.max}
+                      step={sl.step}
+                      value={value}
+                      aria-label={sl.label}
+                      onChange={(e) =>
+                        onUpdateMatcherParams({
+                          ...matcherParams,
+                          [sl.matcher]: { ...matcherParams[sl.matcher], [sl.name]: parseFloat(e.target.value) },
+                        })
+                      }
+                      className="w-full accent-[#2997FF] cursor-pointer"
+                    />
+                  </div>
+                );
+              })}
 
-              {/* ANMS Keypoint Budget */}
               <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/5 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-white/80 font-medium">ANMS Spatial Keypoint Budget</span>
-                  <span className="font-mono font-bold text-[#2997FF]">{matcherParams.sift.n_features} pts</span>
-                </div>
-                <input
-                  type="range"
-                  min="500"
-                  max="4000"
-                  step="100"
-                  value={matcherParams.sift.n_features}
-                  onChange={(e) =>
-                    onUpdateMatcherParams({
-                      ...matcherParams,
-                      sift: { ...matcherParams.sift, n_features: parseInt(e.target.value) },
-                    })
-                  }
-                  className="w-full accent-[#2997FF] cursor-pointer"
-                />
-              </div>
-
-              {/* SuperPoint Keypoints */}
-              <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/5 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-white/80 font-medium">SuperPoint Max Keypoints</span>
-                  <span className="font-mono font-bold text-[#2997FF]">{matcherParams.lightglue.max_num_keypoints}</span>
-                </div>
-                <input
-                  type="range"
-                  min="512"
-                  max="3072"
-                  step="128"
-                  value={matcherParams.lightglue.max_num_keypoints}
-                  onChange={(e) =>
-                    onUpdateMatcherParams({
-                      ...matcherParams,
-                      lightglue: { ...matcherParams.lightglue, max_num_keypoints: parseInt(e.target.value) },
-                    })
-                  }
-                  className="w-full accent-[#2997FF] cursor-pointer"
-                />
-              </div>
-
-              {/* Crater Neural Detector Weights Dropdown */}
-              <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/5 space-y-2">
-                <div className="text-xs text-white/80 font-medium">Crater Ring Neural Detector</div>
+                <div className="text-xs text-white/80 font-medium">Crater detector weights</div>
                 <select
-                  value={matcherParams.crater.model_path}
+                  value={matcherParams.crater.yolo_weights ?? ''}
                   onChange={(e) =>
                     onUpdateMatcherParams({
                       ...matcherParams,
-                      crater: { ...matcherParams.crater, model_path: e.target.value },
+                      crater: { ...matcherParams.crater, yolo_weights: e.target.value || null },
                     })
                   }
                   className="w-full bg-black/60 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#2997FF] font-mono cursor-pointer"
                 >
-                  <option value="models/crater_real_best.pt">crater_real_best.pt (YOLOv8x - Highest Accuracy)</option>
-                  <option value="models/crater_yolov9.pt">crater_yolov9.pt (YOLOv9-e - Balanced)</option>
-                  <option value="weights/yolo26n.pt">yolo26n.pt (Nano - High Speed 42ms)</option>
+                  <option value="">Built-in default (Hough fallback if no weights)</option>
+                  {availableCraterWeights.map((w) => (
+                    <option key={w} value={w}>{w}</option>
+                  ))}
                 </select>
               </div>
 
-              {/* Save Configuration Button */}
-              <button
-                onClick={handleSave}
-                disabled={isSaving}
-                className={`w-full py-2.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-lg ${
-                  saveSuccess
-                    ? 'bg-emerald-600 text-white'
-                    : isSaving
-                    ? 'bg-white/10 text-white/40 cursor-not-allowed'
-                    : 'bg-[#0071E3] hover:bg-[#0077ED] text-white'
-                }`}
-              >
-                {saveSuccess ? (
-                  <>
-                    <Check size={14} strokeWidth={3} />
-                    <span>Configuration Saved to Backend</span>
-                  </>
-                ) : isSaving ? (
-                  <>
-                    <RefreshCw size={14} className="animate-spin" />
-                    <span>Writing to configs/matchers.yaml...</span>
-                  </>
-                ) : (
-                  <>
-                    <Save size={14} />
-                    <span>Save Configuration to Backend</span>
-                  </>
+              <label className="block space-y-1">
+                <span className="text-[10px] font-bold text-white/40 uppercase tracking-wider">Server API key</span>
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="VOYAGE_API_KEY (needed to save)"
+                  autoComplete="off"
+                  className="w-full bg-black/60 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#2997FF] font-mono"
+                />
+              </label>
+
+              {saveError && (
+                <div role="alert" className="text-[11px] text-red-300 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">
+                  {saveError}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <button
+                  onClick={() => handleSave(false)}
+                  disabled={isSaving || !apiKey}
+                  className={`flex-1 py-2.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-lg ${
+                    saveSuccess
+                      ? 'bg-emerald-600 text-white'
+                      : isSaving || !apiKey
+                      ? 'bg-white/10 text-white/40 cursor-not-allowed'
+                      : 'bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer'
+                  }`}
+                >
+                  {saveSuccess ? (
+                    <>
+                      <Check size={14} strokeWidth={3} />
+                      <span>Saved. Next run uses these values</span>
+                    </>
+                  ) : isSaving ? (
+                    <>
+                      <RefreshCw size={14} className="animate-spin" />
+                      <span>Saving...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save size={14} />
+                      <span>Save parameters</span>
+                    </>
+                  )}
+                </button>
+                {hasOverrides && (
+                  <button
+                    onClick={() => handleSave(true)}
+                    disabled={isSaving || !apiKey}
+                    className="px-3 py-2.5 rounded-2xl font-bold text-xs bg-white/10 hover:bg-white/15 text-white/80 cursor-pointer disabled:cursor-not-allowed disabled:text-white/30"
+                  >
+                    Reset
+                  </button>
                 )}
-              </button>
+              </div>
             </div>
           </div>
         )}

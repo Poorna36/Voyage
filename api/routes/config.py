@@ -7,7 +7,6 @@ to the frontend dashboard for display and parameter tuning.
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 from typing import Any, Dict
 
@@ -15,6 +14,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 
 from api.security import PairId, require_api_key
+from api.services import matcher_config
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/config", tags=["config"])
@@ -47,30 +47,30 @@ async def get_matchers_config():
     return _load_yaml("matchers.yaml")
 
 
-@router.post("/matchers", dependencies=[Depends(require_api_key)])
-async def update_matchers_config(config_data: Dict[str, Any]):
-    """Replace the matcher configuration (matchers.yaml).
+@router.get("/matcher-params")
+async def get_matcher_params():
+    """Tunable matcher parameters (what the Engine panel edits) with their bounds."""
+    return matcher_config.get_params()
 
-    Requires the ``X-API-Key`` header; disabled when ``VOYAGE_API_KEY`` is
-    unset. Every top-level entry must be a mapping, and the file is written
-    atomically so a failed write never leaves a truncated config behind.
+
+@router.post("/matcher-params", dependencies=[Depends(require_api_key)])
+async def update_matcher_params(updates: Dict[str, Dict[str, Any]]):
+    """Update tunable parameters. Requires ``X-API-Key``.
+
+    Values are validated against their bounds and stored in
+    configs/matchers.local.yaml; matchers.yaml is never rewritten. The next
+    pipeline run uses the new values.
     """
-    if not config_data:
-        raise HTTPException(status_code=422, detail="Configuration must not be empty")
-    bad = [k for k, v in config_data.items() if not isinstance(v, dict)]
-    if bad:
-        raise HTTPException(status_code=422, detail=f"Entries must be mappings: {', '.join(sorted(bad))}")
-    path = CONFIGS_DIR / "matchers.yaml"
-    tmp = path.with_suffix(".yaml.tmp")
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            yaml.safe_dump(config_data, f, default_flow_style=False, sort_keys=False)
-        os.replace(tmp, path)
-    except OSError:
-        logger.exception("Failed to write matchers config")
-        tmp.unlink(missing_ok=True)
-        raise HTTPException(status_code=500, detail="Could not write the configuration")
-    return {"status": "success", "message": "Configuration updated successfully"}
+        return matcher_config.update_params(updates)
+    except matcher_config.ConfigValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/matcher-params/reset", dependencies=[Depends(require_api_key)])
+async def reset_matcher_params():
+    """Discard dashboard overrides and return to configs/matchers.yaml."""
+    return matcher_config.reset_params()
 
 
 @router.get("/default")
