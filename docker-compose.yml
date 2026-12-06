@@ -14,7 +14,10 @@ services:
     volumes:
       # Generated pairs and uploads survive container restarts.
       - voyage-processed:/app/data/processed
+      # Pipeline run history.
+      - voyage-runs:/app/data/runs
     restart: unless-stopped
 
 volumes:
   voyage-processed:
+  voyage-runs:

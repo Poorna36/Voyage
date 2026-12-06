@@ -93,3 +93,6 @@ data/pairs/uploads.jsonl
 
 # Matcher parameter overrides written by the dashboard
 configs/matchers.local.yaml
+
+# Persisted pipeline run history
+data/runs/
