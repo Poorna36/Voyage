@@ -18,9 +18,12 @@ from typing import Any, Dict, List, Optional
 from PIL import Image
 import numpy as np
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
+
+from api.security import PairId, UnsafeArchiveError, ratio_test, safe_extract_zip
+from api.settings import get_settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -205,7 +208,7 @@ def _resolve_pair_id(pair_id: str) -> str:
 
 
 @router.get("/{pair_id}/image/{img_type}")
-async def get_pair_image(pair_id: str, img_type: str):
+async def get_pair_image(pair_id: PairId, img_type: PairId):
     """
     Stream high-resolution lunar orbital imagery.
     Serves pristine Chandrayaan-2 OHRC / TMC-2 and LRO NAC baseline imagery for lunar targets.
@@ -264,11 +267,11 @@ import base64
 
 @router.get("/{pair_id}/crop")
 async def get_pair_crop(
-    pair_id: str,
-    norm_x: float = 0.5,
-    norm_y: float = 0.5,
-    crop_size: int = 512,
-    zoom: float = 2.0,
+    pair_id: PairId,
+    norm_x: float = Query(0.5, ge=0.0, le=1.0),
+    norm_y: float = Query(0.5, ge=0.0, le=1.0),
+    crop_size: int = Query(512, ge=32, le=2048),
+    zoom: float = Query(2.0, ge=1.0, le=64.0),
 ):
     """
     Dynamic Deep-Zoom Lossless Sub-Pixel Crop Endpoint.
@@ -378,7 +381,7 @@ async def get_pair_crop(
     if des_s is not None and des_r is not None and len(des_s) >= 4 and len(des_r) >= 4:
         flann = cv2.FlannBasedMatcher(dict(algorithm=1, trees=5), dict(checks=50))
         matches = flann.knnMatch(des_s, des_r, k=2)
-        good = [m for m, n in matches if len((m, n)) == 2 and m.distance < 0.75 * n.distance]
+        good = ratio_test(matches, 0.75)
         for idx, m in enumerate(good[:25]):
             pt1 = kp_s[m.queryIdx].pt
             pt2 = kp_r[m.trainIdx].pt
@@ -726,6 +729,31 @@ def _parse_pds4_html_page(html_path: Path) -> Optional[dict]:
     return result
 
 
+class _UploadTooLarge(Exception):
+    pass
+
+
+def _stream_upload(upload: UploadFile, out_path: Path, budget: int) -> int:
+    """Copy ``upload`` to ``out_path`` in chunks; return the bytes written.
+
+    Raises ``_UploadTooLarge`` (after removing the partial file) as soon as
+    more than ``budget`` bytes arrive.
+    """
+    written = 0
+    with open(out_path, "wb") as f:
+        while True:
+            chunk = upload.file.read(UPLOAD_CHUNK_SIZE_BYTES)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > budget:
+                f.close()
+                out_path.unlink(missing_ok=True)
+                raise _UploadTooLarge()
+            f.write(chunk)
+    return written
+
+
 @router.post("/upload")
 async def upload_dataset_files(
     files: List[UploadFile] = File(...),
@@ -750,6 +778,12 @@ async def upload_dataset_files(
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
+    limits = get_settings()
+    if len(files) > limits.max_upload_files:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Too many files ({len(files)}); the limit is {limits.max_upload_files}",
+        )
 
     timestamp = int(time.time())
     if pair_name and pair_name.strip():
@@ -765,6 +799,7 @@ async def upload_dataset_files(
 
     saved_files = []
     saved_paths = []
+    bytes_written = 0
     xml_files = []
     html_files = []   # Edge-saved PDS-4 HTML metadata pages
     img_files = []
@@ -775,12 +810,22 @@ async def upload_dataset_files(
         fname = uploaded_file.filename or f"file_{idx}.jpg"
         # Normalize Windows/Unix path separators in uploaded filenames
         clean_fname = Path(fname.replace("\\", "/")).name
+        if clean_fname in ("", ".", ".."):
+            clean_fname = f"file_{idx}"
         ext = Path(clean_fname).suffix.lower()
         out_path = pair_dir / clean_fname
 
-        # Stream directly to disk using high-throughput buffer (16MB default)
-        with open(out_path, "wb") as f:
-            shutil.copyfileobj(uploaded_file.file, f, length=UPLOAD_CHUNK_SIZE_BYTES)
+        # Stream to disk in chunks, enforcing the total upload size limit
+        try:
+            bytes_written += _stream_upload(
+                uploaded_file, out_path, limits.max_upload_bytes - bytes_written
+            )
+        except _UploadTooLarge:
+            shutil.rmtree(pair_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=413,
+                detail=f"Upload exceeds the {limits.max_upload_mb} MB limit",
+            )
 
         saved_files.append(clean_fname)
         saved_paths.append(out_path)
@@ -790,9 +835,13 @@ async def upload_dataset_files(
             unpacked_dir = pair_dir / "unpacked"
             unpacked_dir.mkdir(parents=True, exist_ok=True)
             try:
-                with zipfile.ZipFile(out_path, "r") as zf:
-                    zf.extractall(unpacked_dir)
-                for p in unpacked_dir.rglob("*"):
+                extracted = safe_extract_zip(
+                    out_path,
+                    unpacked_dir,
+                    max_members=limits.max_zip_members,
+                    max_total_bytes=limits.max_zip_uncompressed_bytes,
+                )
+                for p in extracted:
                     if p.is_file():
                         p_ext = p.suffix.lower()
                         if p_ext == ".xml":
@@ -804,7 +853,10 @@ async def upload_dataset_files(
                         elif p_ext in [".png", ".jpg", ".jpeg", ".tif", ".tiff"]:
                             role = "ref" if "ref" in p.name.lower() or "nac" in p.name.lower() else "src"
                             image_files.append((p, role))
-            except Exception as ze:
+            except UnsafeArchiveError as ue:
+                shutil.rmtree(pair_dir, ignore_errors=True)
+                raise HTTPException(status_code=413, detail=str(ue))
+            except (zipfile.BadZipFile, OSError) as ze:
                 logger.warning("Failed to extract zip archive %s: %s", clean_fname, ze)
         elif ext == ".xml":
             xml_files.append(out_path)
@@ -1058,7 +1110,7 @@ async def upload_dataset_files(
 
 
 @router.get("/{pair_id}")
-async def get_pair(pair_id: str):
+async def get_pair(pair_id: PairId):
     """Get full details for a specific pair or landing site preset."""
     manifest = _load_manifest()
     for pair in manifest:

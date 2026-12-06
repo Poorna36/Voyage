@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from api.security import ratio_test
+
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -108,7 +110,7 @@ def compute_real_keypoints(src: np.ndarray, ref: np.ndarray) -> List[Dict[str, A
     if des1 is not None and des2 is not None and len(des1) >= 8 and len(des2) >= 8:
         bf = cv2.BFMatcher(cv2.NORM_L2)
         knn = bf.knnMatch(des1, des2, k=2)
-        good = [m for m, n in knn if len((m, n)) == 2 and m.distance < 0.88 * n.distance]
+        good = ratio_test(knn, 0.88)
 
         if len(good) >= 8:
             pts1 = np.float32([kp1[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)

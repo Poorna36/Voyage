@@ -49,30 +49,22 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
-# ── CORS Middleware (allow frontend dev servers & Railway deployments) ──
 import os
 
-cors_origins_env = os.environ.get("CORS_ORIGINS", "")
-allowed_origins = [
-    "http://localhost:5173",   # sih-dashboard (Vite dev)
-    "http://127.0.0.1:5173",
-    "http://localhost:4173",   # sih-dashboard (Vite preview)
-    "http://127.0.0.1:4173",
-    "http://localhost:3000",   # fallback dev port
-]
-if cors_origins_env:
-    for orig in cors_origins_env.split(","):
-        o = orig.strip()
-        if o and o not in allowed_origins:
-            allowed_origins.append(o)
+# ── CORS Middleware ──
+# Only explicit origins (dev servers + CORS_ORIGINS) and, optionally, a
+# CORS_ORIGIN_REGEX for preview deployments. Never a catch-all: with
+# credentials allowed, a catch-all lets any website call the API as the user.
+from api.settings import get_settings  # noqa: E402
 
+_settings = get_settings()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
-    allow_origin_regex=r"^https?://.*",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_settings.cors_origins,
+    allow_origin_regex=_settings.cors_origin_regex,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key"],
 )
 
 # ── Register Route Modules ──
@@ -146,8 +138,10 @@ if frontend_dist.exists() and (frontend_dist / "index.html").exists():
         if full_path.startswith(("api/", "docs", "redoc", "openapi.json")):
             from fastapi import HTTPException
             raise HTTPException(status_code=404, detail="Not Found")
-        file_path = frontend_dist / full_path
-        if full_path and file_path.is_file():
+        dist_root = frontend_dist.resolve()
+        file_path = (frontend_dist / full_path).resolve()
+        inside = file_path == dist_root or dist_root in file_path.parents
+        if full_path and inside and file_path.is_file():
             return FileResponse(file_path)
         return FileResponse(frontend_dist / "index.html")
 

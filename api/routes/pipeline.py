@@ -16,10 +16,12 @@ import logging
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+
+from api.security import BodyId, PairId
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
@@ -32,8 +34,8 @@ RESULTS_DIR = PROJECT_ROOT / "results"
 # ── Request / Response Models ──
 
 class PipelineRunRequest(BaseModel):
-    pair_id: str
-    matcher: str = "sift"  # default matcher
+    pair_id: BodyId
+    matcher: Literal["sift", "rift2", "lnift", "lightglue", "crater"] = "sift"
     options: Optional[Dict[str, Any]] = None
 
 class PipelineStageUpdate(BaseModel):
@@ -347,7 +349,7 @@ async def run_pipeline(request: PipelineRunRequest):
 
 
 @router.get("/status/{run_id}")
-async def get_pipeline_status(run_id: str):
+async def get_pipeline_status(run_id: PairId):
     """Check the status of a pipeline run."""
     if run_id not in _jobs:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found")
