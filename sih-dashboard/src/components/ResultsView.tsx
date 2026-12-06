@@ -465,13 +465,13 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
             {selectedScene.name}
           </h1>
           <p className="text-xs sm:text-sm text-white/50 mt-2 flex items-center gap-2.5 flex-wrap font-sans">
-            <span>Coordinates: <strong className="text-white font-mono">[{Math.abs(selectedScene.lat).toFixed(3)}°{selectedScene.lat >= 0 ? 'N' : 'S'}, {Math.abs(selectedScene.lon).toFixed(3)}°{selectedScene.lon >= 0 ? 'E' : 'W'}]</strong></span>
+            <span>Coordinates: <strong className="text-white font-mono">{selectedScene.locationKnown === false ? 'unknown (no footprint in metadata)' : `[${Math.abs(selectedScene.lat).toFixed(3)}°${selectedScene.lat >= 0 ? 'N' : 'S'}, ${Math.abs(selectedScene.lon).toFixed(3)}°${selectedScene.lon >= 0 ? 'E' : 'W'}]`}</strong></span>
             <span className="text-white/20">·</span>
-            <span>Terrain: <strong className="text-white font-medium capitalize">{selectedScene.terrainClass?.replace('_', ' ') || 'Polar Highland'}</strong></span>
+            <span>Terrain: <strong className="text-white font-medium capitalize">{selectedScene.terrainClass?.replace('_', ' ') || '—'}</strong></span>
             <span className="text-white/20">·</span>
-            <span>Sun Angle: <strong className="text-white font-mono">{selectedScene.solarIncidenceDeg ?? 68.2}°</strong></span>
+            <span>Sun Angle: <strong className="text-white font-mono">{selectedScene.solarIncidenceDeg ?? '—'}°</strong></span>
             <span className="text-white/20">·</span>
-            <span>GSD: <strong className="text-white font-mono">{selectedScene.gsdM ?? 0.31}m/px</strong></span>
+            <span>GSD: <strong className="text-white font-mono">{selectedScene.gsdM ?? '—'}m/px</strong></span>
           </p>
         </div>
 
@@ -918,7 +918,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
             <div className="flex items-center justify-between text-xs">
               <span className="text-white/60 font-medium">Solar Illumination Invariance:</span>
               <span className="font-mono text-white text-xs font-semibold">
-                Sun Incidence {selectedScene.solarIncidenceDeg ?? 68.2}° · Azimuth {selectedScene.solarAzimuthDeg ?? 178.5}°
+                Sun Incidence {selectedScene.solarIncidenceDeg ?? '—'}° · Azimuth {selectedScene.solarAzimuthDeg ?? 178.5}°
               </span>
             </div>
             <div className="flex items-center justify-between text-xs">
