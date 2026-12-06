@@ -197,7 +197,7 @@ def _resolve_pair_id(pair_id: str) -> str:
 
 
 @router.get("/{pair_id}/image/{img_type}")
-async def get_pair_image(pair_id: PairId, img_type: PairId):
+def get_pair_image(pair_id: PairId, img_type: PairId):
     """
     Stream high-resolution lunar orbital imagery.
     Serves pristine Chandrayaan-2 OHRC / TMC-2 and LRO NAC baseline imagery for lunar targets.
@@ -255,7 +255,7 @@ async def get_pair_image(pair_id: PairId, img_type: PairId):
 import base64
 
 @router.get("/{pair_id}/crop")
-async def get_pair_crop(
+def get_pair_crop(
     pair_id: PairId,
     norm_x: float = Query(0.5, ge=0.0, le=1.0),
     norm_y: float = Query(0.5, ge=0.0, le=1.0),
@@ -672,7 +672,7 @@ def _stream_upload(upload: UploadFile, out_path: Path, budget: int) -> int:
 
 
 @router.post("/upload")
-async def upload_dataset_files(
+def upload_dataset_files(
     files: List[UploadFile] = File(...),
     pair_name: Optional[str] = Form(None),
     sensor: Optional[str] = Form(None),   # Used ONLY for verification against parsed metadata
@@ -1026,7 +1026,7 @@ async def upload_dataset_files(
 
 
 @router.get("/{pair_id}")
-async def get_pair(pair_id: PairId):
+def get_pair(pair_id: PairId):
     """Get full details for a specific pair or landing site preset."""
     manifest = _load_manifest()
     for pair in manifest:
