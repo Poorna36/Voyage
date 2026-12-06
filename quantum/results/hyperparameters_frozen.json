@@ -1,0 +1,291 @@
+{
+  "frozen_parameters": {
+    "tau": 0.7,
+    "tau_mode": "fixed",
+    "pair_weight": 1.0,
+    "scale_normalization": true,
+    "dynamic_lambda": true,
+    "lambda_margin": 1.25,
+    "candidate_filter": "default",
+    "tuning_seeds": [
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109
+    ],
+    "selection_metric": "mean_f1_over_12_conditions",
+    "optimal_mean_f1": 0.23089454005181148
+  },
+  "sweep_summary": [
+    {
+      "name": "fixed_tau_0.70_pw_1.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.7,
+      "pair_weight": 1.0,
+      "mean_f1": 0.23089454005181148,
+      "mean_precision": 0.8877491753638231,
+      "mean_recall": 0.14840251901748797,
+      "mean_inliers": 10.491666666666667,
+      "total_failures": 32
+    },
+    {
+      "name": "pct_tau_50th_pw_0.5",
+      "tau_mode": "percentile",
+      "tau_val": 50,
+      "pair_weight": 0.5,
+      "mean_f1": 0.23083574066625978,
+      "mean_precision": 0.8347126419535154,
+      "mean_recall": 0.14862663708917853,
+      "mean_inliers": 10.525,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.70_pw_0.5",
+      "tau_mode": "fixed",
+      "tau_val": 0.7,
+      "pair_weight": 0.5,
+      "mean_f1": 0.23077651900866142,
+      "mean_precision": 0.8738859634123759,
+      "mean_recall": 0.1482983523508213,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.70_pw_2.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.7,
+      "pair_weight": 2.0,
+      "mean_f1": 0.23076668723714586,
+      "mean_precision": 0.8889969471998304,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.60_pw_1.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.6,
+      "pair_weight": 1.0,
+      "mean_f1": 0.23069872366591682,
+      "mean_precision": 0.8804038205552331,
+      "mean_recall": 0.14840251901748797,
+      "mean_inliers": 10.491666666666667,
+      "total_failures": 32
+    },
+    {
+      "name": "pct_tau_70th_pw_0.5",
+      "tau_mode": "percentile",
+      "tau_val": 70,
+      "pair_weight": 0.5,
+      "mean_f1": 0.23069800094260404,
+      "mean_precision": 0.8612242655423448,
+      "mean_recall": 0.1484238510931233,
+      "mean_inliers": 10.5,
+      "total_failures": 32
+    },
+    {
+      "name": "pct_tau_50th_pw_1.0",
+      "tau_mode": "percentile",
+      "tau_val": 50,
+      "pair_weight": 1.0,
+      "mean_f1": 0.23067727028537544,
+      "mean_precision": 0.8748700988756781,
+      "mean_recall": 0.1484276800480838,
+      "mean_inliers": 10.491666666666667,
+      "total_failures": 32
+    },
+    {
+      "name": "pct_tau_70th_pw_2.0",
+      "tau_mode": "percentile",
+      "tau_val": 70,
+      "pair_weight": 2.0,
+      "mean_f1": 0.23066970828596536,
+      "mean_precision": 0.8874592487871319,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "pct_tau_60th_pw_0.5",
+      "tau_mode": "percentile",
+      "tau_val": 60,
+      "pair_weight": 0.5,
+      "mean_f1": 0.23066666606535208,
+      "mean_precision": 0.8409626419535153,
+      "mean_recall": 0.14852247042251188,
+      "mean_inliers": 10.516666666666667,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.60_pw_2.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.6,
+      "pair_weight": 2.0,
+      "mean_f1": 0.2306567939506112,
+      "mean_precision": 0.885927386042034,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.40_pw_1.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.4,
+      "pair_weight": 1.0,
+      "mean_f1": 0.23061446372051156,
+      "mean_precision": 0.8637467328626062,
+      "mean_recall": 0.14843743804964504,
+      "mean_inliers": 10.5,
+      "total_failures": 32
+    },
+    {
+      "name": "pct_tau_60th_pw_2.0",
+      "tau_mode": "percentile",
+      "tau_val": 60,
+      "pair_weight": 2.0,
+      "mean_f1": 0.2305961156435274,
+      "mean_precision": 0.8829435030949156,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.60_pw_0.5",
+      "tau_mode": "fixed",
+      "tau_val": 0.6,
+      "pair_weight": 0.5,
+      "mean_f1": 0.23059174509448266,
+      "mean_precision": 0.8602397884181617,
+      "mean_recall": 0.1484238510931233,
+      "mean_inliers": 10.5,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.50_pw_2.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.5,
+      "pair_weight": 2.0,
+      "mean_f1": 0.23059010602814276,
+      "mean_precision": 0.8808601697615823,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "pct_tau_50th_pw_2.0",
+      "tau_mode": "percentile",
+      "tau_val": 50,
+      "pair_weight": 2.0,
+      "mean_f1": 0.23059010602814276,
+      "mean_precision": 0.8808601697615823,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "pct_tau_70th_pw_1.0",
+      "tau_mode": "percentile",
+      "tau_val": 70,
+      "pair_weight": 1.0,
+      "mean_f1": 0.23056471765756362,
+      "mean_precision": 0.880807598875678,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "pct_tau_60th_pw_1.0",
+      "tau_mode": "percentile",
+      "tau_val": 60,
+      "pair_weight": 1.0,
+      "mean_f1": 0.23055836211717554,
+      "mean_precision": 0.8773353766534557,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.40_pw_0.5",
+      "tau_mode": "fixed",
+      "tau_val": 0.4,
+      "pair_weight": 0.5,
+      "mean_f1": 0.23052026224849015,
+      "mean_precision": 0.8149705784614518,
+      "mean_recall": 0.14862663708917853,
+      "mean_inliers": 10.525,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.40_pw_2.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.4,
+      "pair_weight": 2.0,
+      "mean_f1": 0.23050264395062067,
+      "mean_precision": 0.8763115586504713,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.30_pw_2.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.3,
+      "pair_weight": 2.0,
+      "mean_f1": 0.2304896508760173,
+      "mean_precision": 0.8751668700057826,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.50_pw_1.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.5,
+      "pair_weight": 1.0,
+      "mean_f1": 0.23046189122042648,
+      "mean_precision": 0.8701478766534559,
+      "mean_recall": 0.14831193930734302,
+      "mean_inliers": 10.483333333333333,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.50_pw_0.5",
+      "tau_mode": "fixed",
+      "tau_val": 0.5,
+      "pair_weight": 0.5,
+      "mean_f1": 0.23043210732604288,
+      "mean_precision": 0.8241967689376423,
+      "mean_recall": 0.14852247042251188,
+      "mean_inliers": 10.516666666666667,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.30_pw_0.5",
+      "tau_mode": "fixed",
+      "tau_val": 0.3,
+      "pair_weight": 0.5,
+      "mean_f1": 0.23037863413242265,
+      "mean_precision": 0.7977810135329162,
+      "mean_recall": 0.14862663708917853,
+      "mean_inliers": 10.525,
+      "total_failures": 32
+    },
+    {
+      "name": "fixed_tau_0.30_pw_1.0",
+      "tau_mode": "fixed",
+      "tau_val": 0.3,
+      "pair_weight": 1.0,
+      "mean_f1": 0.23036975701136153,
+      "mean_precision": 0.8346431975090709,
+      "mean_recall": 0.14843743804964504,
+      "mean_inliers": 10.5,
+      "total_failures": 32
+    }
+  ]
+}
