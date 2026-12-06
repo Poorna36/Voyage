@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from api.security import PairId
+
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/metrics", tags=["metrics"])
 
@@ -131,7 +133,7 @@ async def list_all_metrics():
 
 
 @router.get("/{pair_id}", response_model=MatchMetrics)
-async def get_pair_metrics(pair_id: str):
+async def get_pair_metrics(pair_id: PairId):
     """Get metrics for a specific pair."""
     manifest = _load_manifest()
     target = None
@@ -171,7 +173,7 @@ async def get_pair_metrics(pair_id: str):
 
 
 @router.get("/ground-truth/{pair_id}")
-async def get_ground_truth(pair_id: str):
+async def get_ground_truth(pair_id: PairId):
     """Retrieve ground-truth checkpoint data for a pair if available."""
     manifest = _load_manifest()
     target = None

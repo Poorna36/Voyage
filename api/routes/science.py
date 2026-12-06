@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from api.security import PairId
+
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/science", tags=["science"])
 
@@ -849,7 +851,7 @@ def _load_real_keypoints(pair_id: str) -> List[KeypointMatch]:
 # ── Endpoints ──
 
 @router.get("/slz/{scene_id}", response_model=SLZDiagnostic)
-async def get_slz_diagnostics(scene_id: str):
+async def get_slz_diagnostics(scene_id: PairId):
     """Retrieve Safe Landing Zone (SLZ) hazard evaluation for a scene."""
     clean_id = scene_id.lower().strip()
     resolved = _resolve_pair_id(scene_id)
@@ -908,7 +910,7 @@ async def get_slz_diagnostics(scene_id: str):
 
 
 @router.get("/spectral/{scene_id}", response_model=SpectralData)
-async def get_spectral_data(scene_id: str):
+async def get_spectral_data(scene_id: PairId):
     """Retrieve 187-band IIRS hyperspectral curve and 3.0 µm OH/H2O absorption trough."""
     clean_id = scene_id.lower().strip()
     depth = 0.14
@@ -935,7 +937,7 @@ async def get_spectral_data(scene_id: str):
 
 
 @router.get("/keypoints/{pair_id}", response_model=List[KeypointMatch])
-async def get_keypoints(pair_id: str):
+async def get_keypoints(pair_id: PairId):
     """Retrieve real LightGlue & MAGSAC++ 2D keypoint correspondence pairs."""
     return _load_real_keypoints(pair_id)
 
@@ -955,7 +957,7 @@ async def list_craters(q: Optional[str] = None):
 
 
 @router.get("/craters/{crater_id}", response_model=CraterDetail)
-async def get_crater(crater_id: str):
+async def get_crater(crater_id: PairId):
     """Retrieve details for a specific crater, resolving any lunar query dynamically."""
     clean_id = crater_id.lower().strip()
     for c in CRATER_CATALOG:
@@ -967,7 +969,7 @@ async def get_crater(crater_id: str):
 
 
 @router.get("/telemetry/{pair_id}", response_model=TelemetryDiagnostic)
-async def get_telemetry_diagnostics(pair_id: str):
+async def get_telemetry_diagnostics(pair_id: PairId):
     """Retrieve authentic calibrated co-registration telemetry and verification metrics."""
     resolved = _resolve_pair_id(pair_id)
     processed_gt = PROJECT_ROOT / "data" / "processed" / resolved / "ground_truth.json"

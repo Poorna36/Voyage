@@ -35,6 +35,11 @@ from __future__ import annotations
 import logging
 import subprocess
 import xml.etree.ElementTree as ET
+
+try:  # Labels can come from user uploads: parse them without entity expansion.
+    from defusedxml.ElementTree import parse as _safe_parse
+except ImportError:  # pragma: no cover - defusedxml is in requirements.txt
+    _safe_parse = ET.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -273,7 +278,7 @@ def parse_pds4_label(xml_path: str) -> ProductMeta:
 
     logger.debug("Parsing PDS4 label: %s", xml_path)
 
-    tree = ET.parse(xml_path)
+    tree = _safe_parse(xml_path)
     root = tree.getroot()
     _strip_all_ns(root)
 
