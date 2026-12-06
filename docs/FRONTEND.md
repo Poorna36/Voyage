@@ -10,8 +10,7 @@ This document specifies the architecture, component hierarchy, 3D visualization 
 The frontend is structured as an interactive scientific mission-control dashboard for exploring Chandrayaan-2 lunar imagery, evaluating cross-sensor co-registration results, and analyzing terrain morphology and hydration signatures.
 
 ### Core Technology Stack
-- Framework: React 18, TypeScript, Vite
-- 3D Geospatial Engine: CesiumJS (custom lunar reference ellipsoid $R = 1,737.4\text{ km}$)
+- Framework: React 19, TypeScript, Vite
 - 3D Physics and Rendering: Three.js (GLSL shaders, Lommel-Seeliger scattering, orbital satellite models)
 - Scientific Plotting: Recharts (250-band IIRS hyperspectral absorption profiles)
 - Styling and Theme: Vanilla CSS and TailwindCSS with frosted glassmorphism tokens
@@ -23,20 +22,22 @@ The frontend is structured as an interactive scientific mission-control dashboar
 
 ```text
 App.tsx
-├── Header.tsx                          (Mission clock IST/UTC, backend link status, active target pill)
-├── TopTargetCarousel                   (Target crater selector pills with status beacons)
-├── Main Viewport Layout
-│   ├── Left Sidebar (SidebarControls)  (Pair ingestion, L1 preprocessing toggles, matcher configuration)
-│   ├── Center Viewport
-│   │   ├── CesiumViewer.tsx            (3D Moon globe, surface navigation, crater pins, swath draping)
-│   │   └── KeypointViewer.tsx          (2D registration inspection, swipe, checkerboard, residual vectors)
-│   └── Right Sidebar (SciencePanel)    (Terrain telemetry, match verdict, SLZ score, IIRS spectral plot)
-└── Modals / Overlays                   (Satellite telemetry drawer, contact modal, export dialogs)
+├── landing/LunarisLanding.tsx          (Landing page: hero, pipeline, sensors, science, team)
+└── Workbench
+    ├── landing/WebGlMoonViewer.tsx     (Three.js 3D Moon globe with target pins)
+    ├── MoonWorkbenchOverlay.tsx        (Tabs, target selector, run button, status)
+    ├── KeypointViewer.tsx              (2D alignment: overlay, slider, checkerboard, residuals, deep zoom)
+    ├── ResultsView.tsx                 (Findings page and science exports)
+    ├── EngineInspector.tsx             (Matcher parameters, MSM toggle, dataset manifest)
+    ├── LunarTargetPalette.tsx          (Target search)
+    └── AddFilesModal.tsx               (Upload of PDS-4 / raster / ZIP data)
 ```
 
 ---
 
-## 3. 3D Lunar Visualization Engine (`CesiumViewer.tsx`)
+## 3. 3D Lunar Visualization Engine
+
+> The CesiumJS viewer described below was removed (it was not mounted anywhere); the globe is now `WebGlMoonViewer.tsx` (Three.js). The notes are kept for reference.
 
 ### Planetary Basemap and Shading
 - Basemap: 8K NASA LROC master mosaic (8192 x 4096) with micro-relief and ray system visibility.

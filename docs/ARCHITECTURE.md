@@ -182,7 +182,7 @@ SIH_2026/
 ├── models/                 Trained meta-models (MSM LightGBM weights and stats)
 ├── results/                Registration outputs, GeoTIFFs, GCPs, and leaderboard metrics
 ├── scripts/                CLI utilities for ingestion, pairing, matching, and export
-├── sih-dashboard/          Mission control dashboard (React, CesiumJS, Three.js)
+├── sih-dashboard/          Mission control dashboard (React, Three.js)
 ├── src/
 │   ├── ingest/             PDS4 label parsing and SPICE initialization
 │   ├── preprocessing/      Validity masking, dynamic range clipping, GSD pyramid
