@@ -23,6 +23,7 @@ from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
 
 from api.security import PairId, UnsafeArchiveError, ratio_test, safe_extract_zip
+from api.services import pair_generator
 from api.settings import get_settings
 from api.manifest import append_upload, load_pairs
 
@@ -188,7 +189,7 @@ def get_pair_image(pair_id: PairId, img_type: PairId):
     clean_id = pair_id.lower().strip()
     is_src = "src" in img_type.lower()
     resolved = _resolve_pair_id(clean_id)
-    pair_dir = PROJECT_ROOT / "data" / "processed" / resolved
+    pair_dir = pair_generator.PROCESSED_DIR / resolved
 
     # Ensure authentic distinct pair imagery exists
     jpg_name = "src.jpg" if is_src else "ref.jpg"
@@ -252,7 +253,7 @@ def get_pair_crop(
     """
     clean_id = pair_id.lower().strip()
     resolved = _resolve_pair_id(clean_id)
-    pair_dir = PROJECT_ROOT / "data" / "processed" / resolved
+    pair_dir = pair_generator.PROCESSED_DIR / resolved
 
     # Ensure pair assets exist
     src_jpg = pair_dir / "src.jpg"
@@ -347,12 +348,23 @@ def get_pair_crop(
     kp_s, des_s = sift.detectAndCompute(full_src_arr, None)
     kp_r, des_r = sift.detectAndCompute(ref_arr, None)
     local_keypoints = []
-    local_rmse = 0.18
+    local_rmse: Optional[float] = None
 
     if des_s is not None and des_r is not None and len(des_s) >= 4 and len(des_r) >= 4:
         flann = cv2.FlannBasedMatcher(dict(algorithm=1, trees=5), dict(checks=50))
         matches = flann.knnMatch(des_s, des_r, k=2)
         good = ratio_test(matches, 0.75)
+        inlier_mask = np.ones(len(good), dtype=bool)
+        residuals = np.zeros(len(good))
+        if len(good) >= 4:
+            pts_s = np.float32([kp_s[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
+            pts_r = np.float32([kp_r[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
+            H_local, mask = cv2.findHomography(pts_s, pts_r, getattr(cv2, "USAC_MAGSAC", cv2.RANSAC), 3.0)
+            if H_local is not None and mask is not None:
+                inlier_mask = mask.ravel().astype(bool)
+                residuals = np.linalg.norm(cv2.perspectiveTransform(pts_s, H_local) - pts_r, axis=2).ravel()
+                if inlier_mask.any():
+                    local_rmse = round(float(np.sqrt(np.mean(residuals[inlier_mask] ** 2))), 3)
         for idx, m in enumerate(good[:25]):
             pt1 = kp_s[m.queryIdx].pt
             pt2 = kp_r[m.trainIdx].pt
@@ -360,8 +372,9 @@ def get_pair_crop(
                 "id": idx + 1,
                 "src_xy": [round(float(pt1[0]), 1), round(float(pt1[1]), 1)],
                 "ref_xy": [round(float(pt2[0]), 1), round(float(pt2[1]), 1)],
-                "confidence": round(max(0.7, 1.0 - (m.distance / 160.0)), 3),
-                "is_inlier": True,
+                "confidence": round(max(0.0, 1.0 - m.distance / 512.0), 3),
+                "is_inlier": bool(inlier_mask[idx]),
+                "residual_px": round(float(residuals[idx]), 3),
             })
 
     # 4. Compute local physical slope & SLZ
@@ -690,7 +703,7 @@ def upload_dataset_files(
     else:
         pair_id = f"custom_mission_{timestamp}"
 
-    pair_dir = PROJECT_ROOT / "data" / "processed" / pair_id
+    pair_dir = pair_generator.PROCESSED_DIR / pair_id
     pair_dir.mkdir(parents=True, exist_ok=True)
 
     role_list = [r.strip().lower() for r in roles.split(",")] if roles else []

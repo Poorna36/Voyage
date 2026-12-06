@@ -14,6 +14,7 @@ import {
   Hand,
 } from 'lucide-react';
 import { getCropData, type CropDataResponse, API_BASE } from '../services/api';
+import { fmt } from '../utils/format';
 import ohrcFallback from '../assets/images/ohrc_orbital_fallback.jpg';
 import lroFallback from '../assets/images/lro_reference_baseline_1788336850293.jpg';
 
@@ -405,11 +406,11 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
             <div className="w-full bg-white/10 rounded-full h-1.5 overflow-hidden">
               <div
                 className="bg-emerald-400 h-full rounded-full transition-all duration-300"
-                style={{ width: `${Math.min(100, (cropData?.local_slz.slope_pass_rate ?? 0.98) * 100)}%` }}
+                style={{ width: `${Math.min(100, (cropData?.local_slz.slope_pass_rate ?? 0) * 100)}%` }}
               />
             </div>
             <span className="text-[9px] text-white/40 font-mono">
-              Compliance: {((cropData?.local_slz.slope_pass_rate ?? 0.98) * 100).toFixed(1)}% (&lt;10° safety limit)
+              Compliance: {fmt(cropData?.local_slz.slope_pass_rate, 1, 100)}% (&lt;10° gradient-proxy limit)
             </span>
           </div>
 
@@ -572,7 +573,7 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
 
             <div className="absolute bottom-2.5 right-2.5 px-2 py-1 rounded-lg bg-black/75 backdrop-blur-md border border-white/10 flex items-center gap-1.5 text-[9px] font-mono text-white/80 shadow-md">
               <span>Local Residual:</span>
-              <span className="font-bold text-emerald-400">{cropData?.local_rmse_px ?? 0.18} px</span>
+              <span className="font-bold text-emerald-400">{fmt(cropData?.local_rmse_px, 3)} px</span>
             </div>
           </div>
 

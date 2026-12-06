@@ -97,10 +97,11 @@ def readiness_check():
     from fastapi.responses import JSONResponse
 
     from api.manifest import MANIFEST_PATH
+    from api.services import pair_generator
     from api.services.msm_routing import get_selector
 
     checks: dict = {}
-    processed = PROJECT_ROOT / "data" / "processed"
+    processed = pair_generator.PROCESSED_DIR
     try:
         processed.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=processed):

@@ -12,7 +12,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api import manifest
-from api.routes import datasets
 from api.server import app
 from api.services import pair_generator
 
@@ -21,7 +20,6 @@ SAMPLE = Path(__file__).resolve().parent.parent / "data" / "sample_images" / "im
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(datasets, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(pair_generator, "PROCESSED_DIR", tmp_path / "data" / "processed")
     monkeypatch.setattr(manifest, "UPLOADS_PATH", tmp_path / "uploads.jsonl")
     return TestClient(app)

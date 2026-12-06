@@ -145,9 +145,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     </Target_Identification>
     <Mission_Area>
       <isda:Product_Parameters>
-        <isda:pixel_resolution unit="m">${selectedScene.gsdM ?? 0.31}</isda:pixel_resolution>
-        <isda:solar_incidence unit="deg">${selectedScene.solarIncidenceDeg ?? 68.2}</isda:solar_incidence>
-        <isda:sun_azimuth unit="deg">${selectedScene.solarAzimuthDeg ?? 178.5}</isda:sun_azimuth>
+        <isda:pixel_resolution unit="m">${selectedScene.gsdM ?? 'UNK'}</isda:pixel_resolution>
+        <isda:solar_incidence unit="deg">${selectedScene.solarIncidenceDeg ?? 'UNK'}</isda:solar_incidence>
+        <isda:sun_azimuth unit="deg">${selectedScene.solarAzimuthDeg ?? 'UNK'}</isda:sun_azimuth>
         <isda:registration_rmse_pixels unit="pixel">${fmt(telemetry.rmsePx, 4)}</isda:registration_rmse_pixels>
         <isda:inlier_ratio>${telemetry.inlierRatio.toFixed(4)}</isda:inlier_ratio>
         <isda:slz_safety_score>${slz.overallSafetyScore}</isda:slz_safety_score>

@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from api.manifest import find_pair
 from api.services import run_history
 from api.security import BodyId, PairId
+from api.services import pair_generator
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
@@ -165,7 +166,7 @@ def _load_pair(pair_id: str) -> Optional[Dict[str, Any]]:
 
     # A generated or uploaded pair without manifest metadata: no invented
     # coordinates or sensor geometry.
-    if (PROJECT_ROOT / "data" / "processed" / clean_id).is_dir():
+    if (pair_generator.PROCESSED_DIR / clean_id).is_dir():
         return {"pair_id": clean_id, "name": clean_id.replace("_", " ").title(), "src": {}, "ref": {}}
 
     return None

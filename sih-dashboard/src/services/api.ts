@@ -379,13 +379,14 @@ export interface CropDataResponse {
     slope_pass_rate: number;
     hazard_rating: string;
   };
-  local_rmse_px: number;
+  local_rmse_px: number | null;
   local_keypoints: Array<{
     id: number;
     src_xy: [number, number];
     ref_xy: [number, number];
     confidence: number;
     is_inlier: boolean;
+    residual_px?: number;
   }>;
 }
 
