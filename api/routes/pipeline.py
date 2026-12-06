@@ -32,7 +32,8 @@ RESULTS_DIR = PROJECT_ROOT / "results"
 
 class PipelineRunRequest(BaseModel):
     pair_id: BodyId
-    matcher: Literal["sift", "rift2", "lnift", "lightglue", "crater"] = "sift"
+    # "auto" lets the Matcher Selection Model (MSM) route the pair.
+    matcher: Literal["auto", "sift", "rift2", "lnift", "lightglue", "crater"] = "sift"
     options: Optional[Dict[str, Any]] = None
 
 class PipelineStageUpdate(BaseModel):
@@ -238,6 +239,7 @@ def run_pipeline(request: PipelineRunRequest):
         pick_winner,
         save_pair_record,
     )
+    from api.services.msm_routing import route_and_register
     from api.services.registration import register
 
     start_time = time.perf_counter()
@@ -262,27 +264,34 @@ def run_pipeline(request: PipelineRunRequest):
 
     truth_info = record.get("truth") or {}
     truth = truth_info.get("affine_src_to_ref")
-    result = register(
-        src,
-        ref,
-        request.matcher,
-        truth=np.asarray(truth, dtype=np.float64) if truth else None,
-    )
+    truth_arr = np.asarray(truth, dtype=np.float64) if truth else None
+    msm_decision = None
+    if request.matcher == "auto":
+        t = time.perf_counter()
+        result, all_results, msm_decision = route_and_register(pair, src, ref, truth_arr)
+        stages.append("msm_route")
+        stage_times["msm_route_and_match"] = round(time.perf_counter() - t, 3)
+    else:
+        result = register(src, ref, request.matcher, truth=truth_arr)
+        all_results = [result]
+        stage_times["match_and_verify"] = result.runtime_s
     stages.extend(["match", "geometric_verify", "evaluate"])
-    stage_times["match_and_verify"] = result.runtime_s
 
     benchmarks = dict(record.get("matcher_benchmarks") or {})
-    benchmarks[request.matcher] = benchmark_entry(result)
+    for r in all_results:
+        benchmarks[r.matcher] = benchmark_entry(r)
     record["matcher_benchmarks"] = benchmarks
     record["matcher_winner"] = pick_winner(benchmarks)
     save_pair_record(resolved, record)
 
     src_meta = pair.get("src", {})
     ref_meta = pair.get("ref", {})
-    entry = benchmarks[request.matcher]
+    entry = benchmarks[result.matcher]
     metrics = {
         "pair_id": resolved,
-        "matcher": request.matcher,
+        "matcher": result.matcher,
+        "requested_matcher": request.matcher,
+        "msm": msm_decision,
         "src_sensor": src_meta.get("sensor"),
         "src_gsd_m": src_meta.get("gsd_m"),
         "ref_type": ref_meta.get("type"),
@@ -318,7 +327,7 @@ def run_pipeline(request: PipelineRunRequest):
         run_id=run_id,
         pair_id=resolved,
         status={"registered": "completed", "skipped": "skipped"}.get(result.status, "failed"),
-        matcher=request.matcher,
+        matcher=result.matcher,
         stages_completed=stages,
         metrics=metrics,
         runtime_s=round(time.perf_counter() - start_time, 3),
