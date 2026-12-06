@@ -87,3 +87,6 @@ BEST_ARCHITECTURE_KNOWN.md
 node_modules/
 dist/
 dist-ssr/
+
+# Runtime list of pairs created through the upload API
+data/pairs/uploads.jsonl

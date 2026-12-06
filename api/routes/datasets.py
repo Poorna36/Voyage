@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 from api.security import PairId, UnsafeArchiveError, ratio_test, safe_extract_zip
 from api.settings import get_settings
+from api.manifest import append_upload, load_pairs
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -33,7 +34,6 @@ UPLOAD_CHUNK_SIZE_BYTES = int(os.environ.get("UPLOAD_CHUNK_SIZE_BYTES", 16 * 102
 
 # Resolve project root (backend/) relative to this file
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-MANIFEST_PATH = PROJECT_ROOT / "data" / "pairs" / "manifest.jsonl"
 SKIPPED_PATH = PROJECT_ROOT / "data" / "pairs" / "skipped.jsonl"
 
 
@@ -77,19 +77,8 @@ class DatasetStats(BaseModel):
 
 
 def _load_manifest() -> List[Dict[str, Any]]:
-    """Load all pairs from the JSONL manifest."""
-    if not MANIFEST_PATH.exists():
-        return []
-    pairs = []
-    with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                try:
-                    pairs.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-    return pairs
+    """Load curated and uploaded pairs."""
+    return load_pairs()
 
 
 def _load_skipped() -> List[Dict[str, Any]]:
@@ -161,7 +150,7 @@ async def dataset_stats():
         split = pair.get("split", "train")
         if split == "train":
             train += 1
-        else:
+        elif split == "test":
             test += 1
         sensor = pair.get("src", {}).get("sensor")
         if sensor:
@@ -437,7 +426,6 @@ async def get_pair_crop(
     }
 
 
-import zipfile
 
 def _compute_real_registration_and_slz(
     pair_dir: Path,
@@ -1069,7 +1057,7 @@ async def upload_dataset_files(
         gsd_m=gsd_m,
     )
 
-    # 5. Register in manifest.jsonl
+    # 5. Register in the runtime uploads manifest (never the tracked one)
     prod_name = detected_product_id or (f"uploaded_{pair_id}_src")
     manifest_entry = {
         "pair_id": pair_id,
@@ -1091,12 +1079,11 @@ async def upload_dataset_files(
         "latitude_center_deg": center_lat,
         "longitude_center_deg": center_lon,
         "crater_density_per_km2": gt_results.get("slz", {}).get("crater_density_km2", 3.4),
-        "split": "train",
+        "split": "upload",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
 
-    with open(MANIFEST_PATH, "a", encoding="utf-8") as f:
-        f.write(json.dumps(manifest_entry) + "\n")
+    append_upload(manifest_entry)
 
     return {
         "status": "success",

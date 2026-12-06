@@ -24,10 +24,8 @@ GT points are ONLY loaded here — NEVER passed to matchers.
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass, field, asdict
-from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -268,7 +266,6 @@ def score_l3_survival(
     survival_rate = n_l3_tp / n_l2_tp if n_l2_tp > 0 else float("nan")
 
     # FP pruning: of the L2 false positives, what fraction did L3 remove?
-    n_l2_pred = l2_assignment.n_pred
     n_l2_fp = l2_assignment.n_fp
     n_l3_pred = l3_assign.n_pred
     n_l3_fp = l3_assign.n_fp

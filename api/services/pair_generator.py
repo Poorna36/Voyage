@@ -10,11 +10,9 @@ granule has unique, authentic, high-resolution source and reference imagery
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import logging
 import math
-import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -133,8 +131,6 @@ def compute_real_keypoints(src: np.ndarray, ref: np.ndarray) -> List[Dict[str, A
                     p_src = pts1[i][0]
                     p_ref = pts2[i][0]
                     m = good[i]
-                    dx = round(float(p_ref[0] - p_src[0]), 2)
-                    dy = round(float(p_ref[1] - p_src[1]), 2)
                     res_x = float(pts1_trans[i][0][0] - p_ref[0])
                     res_y = float(pts1_trans[i][0][1] - p_ref[1])
                     matches_out.append({

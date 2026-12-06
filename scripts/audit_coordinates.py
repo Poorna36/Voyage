@@ -25,7 +25,7 @@ import ast
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 _repo_root = Path(__file__).resolve().parent.parent
 

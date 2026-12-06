@@ -27,10 +27,9 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +138,6 @@ def arbitrate_pair(
     )
 
     # --- Evaluate M2 confidence ---
-    m2_res = matcher_results.get("lightglue", {})
     m2_ok = is_valid("lightglue")  # NOT gated on GPU
 
     primary: Optional[str] = None

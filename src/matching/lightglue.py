@@ -86,7 +86,6 @@ class LightGlueMatcher(BaseMatcher):
     def _ensure_models(self, device: "torch.device") -> None:
         if self._extractor is not None and self._device == device:
             return
-        import torch
         max_kp = self.max_kp if str(device) != "cpu" else min(self.max_kp, 1024)
         self._extractor = SuperPoint(max_num_keypoints=max_kp).eval().to(device)
         self._matcher = LightGlue(features="superpoint").eval().to(device)

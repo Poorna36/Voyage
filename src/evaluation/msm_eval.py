@@ -26,7 +26,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import math
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -39,12 +38,9 @@ if str(_ROOT) not in sys.path:
 
 from src.provenance import build_provenance
 from src.selector import (
-    FEATURE_NAMES,
     MATCHER_NAMES,
-    MATCHER_TO_INDEX,
     MatcherSelector,
     MSMFeatureVector,
-    SelectorResult,
     extract_features,
 )
 
@@ -117,7 +113,6 @@ def evaluate_pair(
 
     for mid in MATCHER_NAMES:
         raw_path = pair_dir / mid / "matches_raw.json"
-        sel_path = pair_dir / mid / "matches_selected.json"
         rmse_val: Optional[float] = None
         runtime_val: float = 1.0
 

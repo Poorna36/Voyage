@@ -444,7 +444,6 @@ class TestSB09GammaIdentity:
     """T-SB09: apply_illumination_gamma(image, gamma=1.0) returns identical image."""
 
     def test_identity_gamma(self):
-        from src.synthetic.transforms import apply_illumination_gamma
         rng = np.random.default_rng(0)
         img = rng.random((64, 64)).astype(np.float32)
 
@@ -457,14 +456,12 @@ class TestSB09GammaIdentity:
 
     @pytest.mark.parametrize("gamma", [0.7, 0.9, 1.1, 1.4])
     def test_output_in_range(self, gamma):
-        from src.synthetic.transforms import apply_illumination_gamma
         img = _make_lunar_image(seed=0)
         result = apply_illumination_gamma(img, gamma=gamma)
         assert result.min() >= 0.0 - 1e-7
         assert result.max() <= 1.0 + 1e-7
 
     def test_negative_gamma_raises(self):
-        from src.synthetic.transforms import apply_illumination_gamma
         img = np.ones((8, 8), dtype=np.float32) * 0.5
         with pytest.raises(AssertionError):
             apply_illumination_gamma(img, gamma=-0.5)

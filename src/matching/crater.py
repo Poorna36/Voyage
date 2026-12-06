@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -46,7 +46,7 @@ _DEFAULTS: Dict[str, Any] = {
 
 # YOLOv9 optional import
 try:
-    import torch as _torch
+    import torch as _torch  # noqa: F401  (availability check)
     _HAS_TORCH = True
 except ImportError:
     _HAS_TORCH = False
