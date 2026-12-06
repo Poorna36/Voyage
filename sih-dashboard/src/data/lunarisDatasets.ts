@@ -3,14 +3,9 @@ import type { SensorSpec, LunarDatasetPreset } from '../types/lunar';
 import ohrcImg from '../assets/images/ohrc_lunar_crater_1788336805774.jpg';
 import tmc2Img from '../assets/images/tmc2_terrain_context_1788336820221.jpg';
 import iirsImg from '../assets/images/iirs_hyperspectral_overlay_1788336834453.jpg';
-import heroImg from '../assets/images/lunar_surface_hero_1788336791925.jpg';
 import lroImg from '../assets/images/lro_reference_baseline_1788336850293.jpg';
-import moon8kImg from '../assets/images/moon_8k.jpg';
-import chandrayaanOrbiterImg from '../assets/images/chandrayaan2_orbiter.jpg';
-import chandrayaan8kImg from '../assets/images/chandrayaan2_8k.jpg';
-import chandrayaanTransparentImg from '../assets/images/chandrayaan2_8k_transparent.png';
 
-export { ohrcImg, tmc2Img, iirsImg, heroImg, lroImg, moon8kImg, chandrayaanOrbiterImg, chandrayaan8kImg, chandrayaanTransparentImg };
+export { ohrcImg, tmc2Img, iirsImg, lroImg };
 
 export const SENSOR_SPECS: Record<string, SensorSpec> = {
   OHRC: {

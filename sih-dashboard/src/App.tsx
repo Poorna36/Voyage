@@ -352,6 +352,8 @@ export function App() {
     }
   }, [backendMatcherParams]);
 
+  const [runNotice, setRunNotice] = useState<string | null>(null);
+
   // Pipeline execution handler calling backend runPipelineOnPair
   const handleRunPipeline = async () => {
     if (pipelineStage !== PipelineStage.Idle && pipelineStage !== PipelineStage.Done) return;
@@ -363,7 +365,7 @@ export function App() {
       const t3 = setTimeout(() => setPipelineStage(PipelineStage.Warping), 1500);
 
       try {
-        await runPipelineOnPair({
+        const res = await runPipelineOnPair({
           pair_id: selectedScene.id,
           // With Adaptive MSM on, the backend's Matcher Selection Model picks the matcher.
           matcher: options.adaptiveMsm ? 'auto' : options.activeMatcher,
@@ -374,19 +376,31 @@ export function App() {
             pca_band_reduction: options.pcaBandReduction,
           },
         });
-      } catch (err) {
-        console.warn('Backend run failed:', err);
-      } finally {
         clearTimeout(t1);
         clearTimeout(t2);
         clearTimeout(t3);
-        setPipelineStage(PipelineStage.Done);
+        if (!res) {
+          setRunNotice('Pipeline run failed: the backend did not return a result.');
+          setPipelineStage(PipelineStage.Idle);
+        } else if (res.status !== 'completed') {
+          const reason = (res.metrics as Record<string, unknown> | undefined)?.reason;
+          setRunNotice(`${res.matcher.toUpperCase()} could not register this pair${reason ? `: ${reason}` : ''}.`);
+          setPipelineStage(PipelineStage.Idle);
+        } else {
+          setRunNotice(null);
+          setPipelineStage(PipelineStage.Done);
+        }
+      } catch (err) {
+        clearTimeout(t1);
+        clearTimeout(t2);
+        clearTimeout(t3);
+        setRunNotice(`Pipeline run failed: ${err instanceof Error ? err.message : String(err)}`);
+        setPipelineStage(PipelineStage.Idle);
       }
     } else {
-      setTimeout(() => setPipelineStage(PipelineStage.GraphMatching), 700);
-      setTimeout(() => setPipelineStage(PipelineStage.MAGSAC), 1400);
-      setTimeout(() => setPipelineStage(PipelineStage.Warping), 2100);
-      setTimeout(() => setPipelineStage(PipelineStage.Done), 2800);
+      // Never pretend: without the API there is nothing to run.
+      setRunNotice('Backend offline. Start the API (python -m api.server) to run co-registration.');
+      setPipelineStage(PipelineStage.Idle);
     }
   };
 
@@ -522,6 +536,21 @@ export function App() {
       ) : (
         /* ── 2. 3D MISSION CONTROL WORKBENCH ── */
         <div className="relative z-10 w-full h-full overflow-hidden pointer-events-none">
+          {(!isBackendOnline || runNotice) && (
+            <div className="absolute top-20 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-2 pointer-events-auto max-w-[90vw]">
+              {!isBackendOnline && (
+                <div role="status" className="px-4 py-2 rounded-full bg-black/80 border border-amber-400/50 text-amber-200 text-xs font-medium backdrop-blur-xl">
+                  Backend offline: figures shown are built-in sample data, not measurements.
+                </div>
+              )}
+              {runNotice && (
+                <div role="alert" className="flex items-center gap-3 px-4 py-2 rounded-2xl bg-black/80 border border-red-400/50 text-red-200 text-xs backdrop-blur-xl">
+                  <span>{runNotice}</span>
+                  <button onClick={() => setRunNotice(null)} className="text-red-100/70 hover:text-white cursor-pointer" aria-label="Dismiss">×</button>
+                </div>
+              )}
+            </div>
+          )}
           {/* Center 2D Registration & Findings View (Conditional overlay) */}
           {activeCenterTab === '2d' && (
             <div className="absolute inset-0 w-full h-full z-10 pt-20 pb-20 px-4 md:px-12 bg-black/85 backdrop-blur-2xl overflow-hidden pointer-events-auto">

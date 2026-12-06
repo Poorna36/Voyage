@@ -1,32 +1,43 @@
-# React + TypeScript + Vite
+# Voyage dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React + TypeScript + Vite front end for the Voyage lunar co-registration API.
 
-Currently, two official plugins are available:
+## Run
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm ci
+npm run dev        # http://localhost:5173, talks to http://localhost:8000
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Start the API from the repository root first (`python -m api.server`).
+Point the dashboard at another backend with `VITE_API_BASE_URL` (see
+`.env.example`). The backend must list the dashboard's origin in
+`CORS_ORIGINS` unless it is one of the default dev ports (5173, 4173, 3000).
+
+## Scripts
+
+| command | what it does |
+|---|---|
+| `npm run dev` | dev server with HMR |
+| `npm run lint` | oxlint |
+| `npm run build` | type-check (`tsc -b`) and production build to `dist/` |
+| `npm run preview` | serve the production build locally |
+
+## Where things live
+
+- `src/services/api.ts`: typed client for every backend endpoint.
+- `src/hooks/useBackendData.ts`: health polling and shared backend state.
+- `src/components/MoonWorkbenchOverlay.tsx`: workbench chrome (tabs, run button).
+- `src/components/KeypointViewer.tsx`: 2D alignment views and deep zoom.
+- `src/components/ResultsView.tsx`: Findings page and science exports.
+- `src/components/EngineInspector.tsx`: matcher parameters and dataset manifest.
+
+## Data honesty
+
+Every number on the Findings page comes from the backend's registration
+engine. Values the backend did not measure are shown as `—`. When the
+backend is offline the workbench says so and runs are disabled; any
+figures still visible are built-in sample data.
+
+Saving matcher parameters needs the server's `VOYAGE_API_KEY`, entered in
+the Engine panel (kept in session storage only).
