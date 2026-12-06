@@ -57,3 +57,13 @@ results/*
 ARCHITECTURE/
 ALL_IN_ONE_*.md
 BEST_ARCHITECTURE_KNOWN.md
+
+# Not needed at runtime
+yolo/
+quantum/
+scratch/
+docs/
+synthetic/
+.github/
+configs/matchers.local.yaml
+data/pairs/uploads.jsonl
