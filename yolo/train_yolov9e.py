@@ -8,7 +8,7 @@ def main():
     print("ACCURATE YOLOv9c FINE-TUNER FOR LUNAR CRATER DETECTION")
     print("=================================================================")
     
-    yaml_path = env_config.REPO_ROOT / "real_dataset" / "real_data.yaml"
+    yaml_path = env_config.KIT_DIR / "real_dataset" / "real_data.yaml"
     
     if not yaml_path.exists():
         print(f"[ERROR] Dataset configuration not found at {yaml_path}")

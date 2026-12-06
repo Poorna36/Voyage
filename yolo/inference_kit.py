@@ -74,7 +74,7 @@ def main() -> None:
     # Load YOLO model weights
     model_path = env_config.MODELS_DIR / "crater_yolov9.pt"
     if not model_path.exists():
-        model_path = env_config.REPO_ROOT / "runs" / "crater_train" / "yolov9_crater_v1" / "weights" / "best.pt"
+        model_path = env_config.RUNS_DIR / "crater_train" / "yolov9_crater_v1" / "weights" / "best.pt"
 
     if not model_path.exists():
         print(f"[ERROR] Trained YOLO model not found at {model_path}")
@@ -86,8 +86,8 @@ def main() -> None:
     target_img1 = env_config.SAMPLE_IMAGES_DIR / "img1_highlands.jpg"
     target_img2 = env_config.SAMPLE_IMAGES_DIR / "img2_copernicus.png"
 
-    out_img1 = env_config.REPO_ROOT / "results" / "perfect_tight_craters_highlands.png"
-    out_img2 = env_config.REPO_ROOT / "results" / "yolov9_strict_inference_image2.png"
+    out_img1 = env_config.RESULTS_DIR / "perfect_tight_craters_highlands.png"
+    out_img2 = env_config.RESULTS_DIR / "yolov9_strict_inference_image2.png"
 
     if target_img1.exists():
         run_clean_yolo_inference(model, target_img1, out_img1)

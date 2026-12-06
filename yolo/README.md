@@ -2,6 +2,8 @@
 
 This directory contains standalone scripts to generate datasets, train, and test **YOLOv9 Crater Detectors** for Lunar Remote Sensing (Chandrayaan-2 & LRO).
 
+Run the commands from the repository root. Datasets, runs and caches stay in `yolo/`; the exported detector goes to `models/crater_yolov9.pt`, which the crater matcher (`src/matching/crater.py`) and the dashboard's Engine panel pick up.
+
 ---
 
 ## ⚡ Quick Start (Run on Colab / Friend's GPU PC)
@@ -51,9 +53,8 @@ If training on Google Colab with free T4 GPU:
 
 ```python
 # Cell 1: Clone & Setup
-!git clone https://github.com/Poorna36/SIH_2026.git
-%cd SIH_2026
-!git checkout feat/yolo-training
+!git clone https://github.com/piyushshukla11/Voyage.git
+%cd Voyage
 !pip install ultralytics rasterio
 
 # Cell 2: Generate Patches
@@ -72,6 +73,6 @@ Once training is complete:
    ```bash
    git add models/crater_yolov9.pt
    git commit -m "feat(yolo): Add trained YOLOv9 crater detector weights"
-   git push origin feat/yolo-training
+   git push origin <your-branch>
    ```
 2. The model will be automatically loaded by Matcher M3 (`src/matching/crater.py`)!

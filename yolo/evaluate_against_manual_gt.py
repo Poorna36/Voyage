@@ -156,7 +156,7 @@ def evaluate_model(
     print(f"F1 Score:              {f1 * 100:.2f}%")
     print("=" * 70)
 
-    out_csv = env_config.REPO_ROOT / "results" / "independent_ground_truth_evaluation.csv"
+    out_csv = env_config.RESULTS_DIR / "independent_ground_truth_evaluation.csv"
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     with open(out_csv, "w", newline="") as f:
         writer = csv.writer(f)

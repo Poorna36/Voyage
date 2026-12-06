@@ -22,7 +22,7 @@ def main() -> None:
     print("=================================================================")
 
     target_img_path = env_config.SAMPLE_IMAGES_DIR / "img2_copernicus.png"
-    out_path = env_config.REPO_ROOT / "results" / "yolov9e_perfect_inference_image2.png"
+    out_path = env_config.RESULTS_DIR / "yolov9e_perfect_inference_image2.png"
 
     if not target_img_path.exists():
         print(f"[ERROR] Target image not found at {target_img_path}")

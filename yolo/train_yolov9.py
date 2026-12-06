@@ -8,7 +8,7 @@ def main():
     print("STANDALONE YOLOv9 TRAINER FOR PRISTINE CRATER DETECTION")
     print("=================================================================")
     
-    yaml_path = env_config.REPO_ROOT / "pristine_dataset" / "data.yaml"
+    yaml_path = env_config.KIT_DIR / "pristine_dataset" / "data.yaml"
     
     if not yaml_path.exists():
         print(f"[ERROR] Dataset configuration not found at {yaml_path}")

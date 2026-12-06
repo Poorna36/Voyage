@@ -23,6 +23,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from typing import Optional
 
 
 def train_yolo(
@@ -32,9 +33,9 @@ def train_yolo(
     batch_size: int = 16,
     img_size: int = 640,
     device: str = "0",
-    project_dir: Path = Path("runs/crater_train"),
+    project_dir: Path = env_config.RUNS_DIR / "crater_train",
     run_name: str = "yolov9_crater_v1",
-    save_model_path: Optional[Path] = Path("models/crater_yolov9.pt"),
+    save_model_path: Optional[Path] = env_config.MODELS_DIR / "crater_yolov9.pt",
 ) -> Path:
     """
     Execute YOLO model training via Ultralytics.
@@ -111,35 +112,37 @@ def train_yolo(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train YOLO Crater Detection Model.")
-    parser.add_argument("--data", default="dataset/data.yaml", help="Path to data.yaml")
+    parser.add_argument("--data", default=str(env_config.DATASET_DIR / "data.yaml"), help="Path to data.yaml")
     parser.add_argument("--model", default="yolov9c.pt", help="YOLO model backbone (e.g. yolov9c.pt, yolov9e.pt, yolov8m.pt)")
     parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs")
     parser.add_argument("--batch", type=int, default=16, help="Batch size (e.g. 8, 16, 32)")
     parser.add_argument("--imgsz", type=int, default=640, help="Image size in pixels")
     parser.add_argument("--device", default="0", help="CUDA device index ('0', '0,1') or 'cpu'")
-    parser.add_argument("--project", default="runs/crater_train", help="Directory to save training runs")
+    parser.add_argument("--project", default=str(env_config.RUNS_DIR / "crater_train"), help="Directory to save training runs")
     parser.add_argument("--name", default="yolov9_crater_v1", help="Name of current experiment")
-    parser.add_argument("--export", default="models/crater_yolov9.pt", help="Path to export best.pt weights")
+    parser.add_argument("--export", default=str(env_config.MODELS_DIR / "crater_yolov9.pt"), help="Path to export best.pt weights (relative paths are under the repository root)")
 
     args = parser.parse_args()
 
-    repo_root = Path(__file__).resolve().parent
-    data_path = Path(args.data)
-    if not data_path.is_absolute():
-        if (repo_root / data_path).exists():
-            data_path = repo_root / data_path
-        elif (repo_root / "yolo" / data_path).exists():
-            data_path = repo_root / "yolo" / data_path
-        else:
-            data_path = repo_root / data_path
+    def resolve(value: str, *bases: Path) -> Path:
+        """Absolute paths as given; relative ones against the working directory, then each base."""
+        p = Path(value)
+        if p.is_absolute():
+            return p
+        for base in (Path.cwd(), *bases):
+            if (base / p).exists():
+                return base / p
+        return bases[0] / p
 
-    export_path = Path(args.export) if args.export else None
-    if export_path and not export_path.is_absolute():
-        export_path = repo_root / export_path
-
+    data_path = resolve(args.data, env_config.KIT_DIR, env_config.REPO_ROOT)
+    export_path = None
+    if args.export:
+        export_path = Path(args.export)
+        if not export_path.is_absolute():
+            export_path = env_config.REPO_ROOT / export_path
     project_path = Path(args.project)
     if not project_path.is_absolute():
-        project_path = repo_root / project_path
+        project_path = env_config.KIT_DIR / project_path
 
     train_yolo(
         data_yaml=data_path,

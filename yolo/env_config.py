@@ -4,50 +4,55 @@ env_config.py
 =============
 Central Environment Setup Module for Lunar Crater Detection.
 
-Forces all PyTorch, Ultralytics YOLO, HuggingFace, torchvision, and system temp
-files, weights, and caches to strictly reside on D: drive inside this repository.
+Keeps PyTorch, Ultralytics, HuggingFace and temp files inside the kit folder
+(yolo/) and points exported weights at the repository's models/ folder.
 """
 
 import os
 import sys
 from pathlib import Path
 
-# Constrain OpenBLAS/OMP memory allocation to single-thread pools to prevent Windows memory exhaustion
-os.environ["OPENBLAS_NUM_THREADS"] = "1"
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
-os.environ["OPENCV_FOR_THREADS_NUM"] = "1"
+IS_WINDOWS = os.name == "nt"
 
-# Add PyTorch CUDA DLL directory to DLL search path
-torch_lib_path = Path(sys.prefix) / "Lib" / "site-packages" / "torch" / "lib"
-if torch_lib_path.exists():
+if IS_WINDOWS:
+    # Single-thread BLAS/OMP pools avoid memory exhaustion on Windows hosts.
+    # Elsewhere they would only slow training down.
+    for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENCV_FOR_THREADS_NUM"):
+        os.environ.setdefault(var, "1")
+
+    # Add PyTorch's CUDA DLL directory to the DLL search path.
+    torch_lib_path = Path(sys.prefix) / "Lib" / "site-packages" / "torch" / "lib"
+    if torch_lib_path.exists():
+        try:
+            os.add_dll_directory(str(torch_lib_path))
+            os.environ["PATH"] = str(torch_lib_path) + os.pathsep + os.environ.get("PATH", "")
+        except Exception:
+            pass
+
     try:
-        os.add_dll_directory(str(torch_lib_path))
-        os.environ["PATH"] = str(torch_lib_path) + os.pathsep + os.environ.get("PATH", "")
+        import cv2
+        cv2.setNumThreads(1)
     except Exception:
         pass
 
-try:
-    import cv2
-    cv2.setNumThreads(1)
-except Exception:
-    pass
+# The kit lives in <repo>/yolo/. Datasets, runs and caches stay inside the
+# kit; exported weights go to <repo>/models/, where the crater matcher
+# (src/matching/crater.py) loads them.
+KIT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = KIT_DIR.parent
 
-# Repository root directory on D: drive
-REPO_ROOT = Path(__file__).resolve().parent
-
-# Define D: drive directory locations
-CACHE_DIR = REPO_ROOT / ".cache"
-CONFIG_DIR = REPO_ROOT / ".config"
-TMP_DIR = REPO_ROOT / ".tmp"
-DOWNLOADS_DIR = REPO_ROOT / "downloads"
-DATASET_DIR = REPO_ROOT / "dataset"
-WEIGHTS_DIR = REPO_ROOT / "weights"
+CACHE_DIR = KIT_DIR / ".cache"
+CONFIG_DIR = KIT_DIR / ".config"
+TMP_DIR = KIT_DIR / ".tmp"
+DOWNLOADS_DIR = KIT_DIR / "downloads"
+DATASET_DIR = KIT_DIR / "dataset"
+WEIGHTS_DIR = KIT_DIR / "weights"
 MODELS_DIR = REPO_ROOT / "models"
-RUNS_DIR = REPO_ROOT / "runs"
-SAMPLE_IMAGES_DIR = REPO_ROOT / "data" / "sample_images"
+RUNS_DIR = KIT_DIR / "runs"
+RESULTS_DIR = KIT_DIR / "results"
+SAMPLE_IMAGES_DIR = KIT_DIR / "data" / "sample_images"
 
-# Ensure all directories exist on D: drive
+# Ensure the working directories exist
 for d in [
     CACHE_DIR,
     CONFIG_DIR,
@@ -60,14 +65,10 @@ for d in [
     WEIGHTS_DIR,
     MODELS_DIR,
     RUNS_DIR,
+    RESULTS_DIR,
     SAMPLE_IMAGES_DIR,
 ]:
     d.mkdir(parents=True, exist_ok=True)
-
-# Constrain OpenBLAS/OMP memory allocation to single-thread pools to prevent Windows memory exhaustion
-os.environ["OPENBLAS_NUM_THREADS"] = "1"
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
 
 # Set environment variables BEFORE importing torch / ultralytics
 os.environ["ULTRALYTICS_CONFIG_DIR"] = str((CONFIG_DIR / "ultralytics").resolve())
@@ -89,4 +90,4 @@ try:
 except Exception:
     pass
 
-print(f"[ENV OK] All caches, downloads & temp paths redirected to D: drive workspace ({REPO_ROOT})")
+print(f"[ENV OK] caches, datasets and runs under {KIT_DIR}; exported weights to {MODELS_DIR}")
