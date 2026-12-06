@@ -686,7 +686,7 @@ export const KeypointViewer: React.FC<KeypointViewerProps> = ({
         <div className="flex items-center gap-3">
           <span>Inliers: <strong className="text-white">{inlierCount}/{keypointData.length || 48}</strong></span>
           <span className="text-white/20">·</span>
-          <span>RMSE: <strong className="text-[#2997FF]">{rmsePx ? rmsePx.toFixed(3) : '0.340'} px</strong></span>
+          <span>RMSE: <strong className="text-[#2997FF]">{typeof rmsePx === 'number' ? rmsePx.toFixed(3) : '—'} px</strong></span>
           <span className="text-white/20">·</span>
           <span>Estimator: <strong className="text-white">MAGSAC++ (10,000 iter)</strong></span>
         </div>

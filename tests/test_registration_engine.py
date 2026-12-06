@@ -99,3 +99,15 @@ def test_pipeline_run_measures_and_records(isolated_processed):
 
     history = client.get("/api/pipeline/history").json()
     assert any(run["run_id"] == body["run_id"] for run in history)
+
+
+def test_crop_reports_measured_local_fit(isolated_processed):
+    from api.server import app
+
+    body = TestClient(app).get("/api/datasets/tycho/crop?norm_x=0.5&norm_y=0.5&crop_size=256&zoom=1").json()
+    assert body["local_rmse_px"] is None or 0 <= body["local_rmse_px"] < 3.0
+    kps = body["local_keypoints"]
+    assert kps, "a textured crop should produce matches"
+    assert all("residual_px" in k for k in kps)
+    # Confidence is no longer floored at 0.7, and inliers come from a fit.
+    assert all(0.0 <= k["confidence"] <= 1.0 for k in kps)

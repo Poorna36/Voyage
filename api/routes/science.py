@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from api.security import PairId
+from api.services import pair_generator
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/science", tags=["science"])
@@ -703,7 +704,7 @@ def get_slz_diagnostics(scene_id: PairId):
     """Safe Landing Zone figures for a target, with their provenance in ``source``."""
     resolved = _resolve_pair_id(scene_id)
 
-    processed_gt = PROJECT_ROOT / "data" / "processed" / resolved / "ground_truth.json"
+    processed_gt = pair_generator.PROCESSED_DIR / resolved / "ground_truth.json"
     if processed_gt.exists():
         try:
             with open(processed_gt, "r", encoding="utf-8") as f:

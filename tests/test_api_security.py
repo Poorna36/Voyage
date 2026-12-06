@@ -131,9 +131,9 @@ def test_safe_extract_blocks_oversized_archives(tmp_path):
 
 
 def test_upload_size_limit(client, settings_env, tmp_path, monkeypatch):
-    from api.routes import datasets
+    from api.services import pair_generator
 
-    monkeypatch.setattr(datasets, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(pair_generator, "PROCESSED_DIR", tmp_path / "data" / "processed")
     settings_env(VOYAGE_MAX_UPLOAD_MB="1")
     payload = b"\0" * (1024 * 1024 + 10)
     res = client.post(
