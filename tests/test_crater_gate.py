@@ -92,3 +92,51 @@ def test_rejected_model_reports_no_model_metrics(monkeypatch):
     assert res.status == "insufficient_matches"
     assert res.gt_rmse_px is None and res.residual_rmse_px is None
     assert res.homography_matrix is None and res.rotation_deg is None
+
+
+# ── Crater correspondence (hypothesis and verify) ──────────────────────────────
+
+def _crater_field(n: int = 50, seed: int = 1, size: float = 600.0) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    xy = rng.uniform(30, size - 30, (n, 2))
+    r = rng.uniform(4, 30, (n, 1))
+    return np.hstack([xy, r])
+
+
+def _warp(craters: np.ndarray, rot_deg: float, scale: float, shift=(0.0, 0.0), noise=0.0, seed=2):
+    rng = np.random.default_rng(seed)
+    th = np.deg2rad(rot_deg)
+    R = scale * np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+    xy = craters[:, :2] @ R.T + np.asarray(shift) + rng.normal(0, noise, (len(craters), 2))
+    return np.hstack([xy, craters[:, 2:3] * scale])
+
+
+def _match(src: np.ndarray, ref: np.ndarray):
+    m = CraterMatcher({"yolo_weights": None})
+    return m._topology_match(m._build_cnsf(src.astype(np.float32)), m._build_cnsf(ref.astype(np.float32)))
+
+
+@pytest.mark.parametrize("rot,scale", [(0, 1.0), (15, 1.0), (45, 1.5), (-120, 0.7)])
+def test_crater_matching_recovers_rotated_and_scaled_fields(rot, scale):
+    src = _crater_field()
+    ref = _warp(src, rot, scale, shift=(40, -25), noise=0.5)
+    # The detector misses some craters and finds some that are not in the other image.
+    keep = np.random.default_rng(3).random(len(src)) > 0.2
+    ref = np.vstack([ref[keep], _crater_field(10, seed=9)])
+    sx, rx, conf = _match(src, ref)
+    assert len(sx) >= 0.7 * keep.sum()
+    expected = _warp(np.hstack([sx, np.ones((len(sx), 1))]), rot, scale, shift=(40, -25))[:, :2]
+    err = np.linalg.norm(expected - rx, axis=1)
+    assert np.median(err) < 2.0
+    assert (err < 4.0).mean() > 0.9
+    assert conf.min() > 0 and conf.max() <= 1
+
+
+def test_crater_matching_rejects_unrelated_fields():
+    sx, rx, _ = _match(_crater_field(seed=1), _crater_field(seed=42))
+    assert len(sx) < 8  # too few to fit a model: registration reports failure
+
+
+def test_crater_matching_handles_tiny_sets():
+    sx, _, _ = _match(_crater_field(1), _crater_field(1))
+    assert len(sx) == 0
