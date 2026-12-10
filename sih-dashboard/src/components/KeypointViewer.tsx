@@ -37,6 +37,9 @@ interface KeypointViewerProps {
   refGsd?: string;
   /** Source pixel scale in metres, when known */
   gsdM?: number;
+  /** Totals from the run's telemetry; the keypoint list is only a sample */
+  totalMatches?: number;
+  totalInliers?: number;
 }
 
 export const KeypointViewer: React.FC<KeypointViewerProps> = ({
@@ -49,6 +52,8 @@ export const KeypointViewer: React.FC<KeypointViewerProps> = ({
   srcGsd: srcGsdProp,
   refGsd: refGsdProp,
   gsdM,
+  totalMatches,
+  totalInliers,
 }) => {
   // Resolve sensor labels: prefer explicit props, fall back to pair-id inference
   const inferred = inferSensorLabel(pairId);
@@ -687,7 +692,24 @@ export const KeypointViewer: React.FC<KeypointViewerProps> = ({
       {/* ── BOTTOM FOOTER TELEMETRY ── */}
       <div className="h-8 bg-black/80 backdrop-blur-md border-t border-white/10 px-4 flex items-center justify-between z-20 text-xs font-sans text-white/60 shrink-0">
         <div className="flex items-center gap-3">
-          <span>Inliers: <strong className="text-white">{inlierCount}/{keypointData.length || 48}</strong></span>
+          <span>
+            Inliers:{' '}
+            <strong className="text-white">
+              {typeof totalMatches === 'number' && totalMatches > 0
+                ? `${totalInliers ?? inlierCount}/${totalMatches}`
+                : keypointData.length > 0
+                  ? `${inlierCount}/${keypointData.length}`
+                  : '—'}
+            </strong>
+          </span>
+          {typeof totalMatches === 'number' && totalMatches > keypointData.length && keypointData.length > 0 && (
+            <>
+              <span className="text-white/20">·</span>
+              <span title="The viewer draws a sample: the most confident inliers plus up to 30% outliers">
+                Showing <strong className="text-white">{keypointData.length}</strong> of {totalMatches}
+              </span>
+            </>
+          )}
           <span className="text-white/20">·</span>
           <span>RMSE: <strong className="text-[#2997FF]">{typeof rmsePx === 'number' ? rmsePx.toFixed(3) : '—'} px</strong></span>
           <span className="text-white/20">·</span>

@@ -111,3 +111,29 @@ def test_crop_reports_measured_local_fit(isolated_processed):
     assert all("residual_px" in k for k in kps)
     # Confidence is no longer floored at 0.7, and inliers come from a fit.
     assert all(0.0 <= k["confidence"] <= 1.0 for k in kps)
+
+
+def test_keypoint_sample_includes_outliers():
+    """A top-confidence cut used to return only inliers, so the viewer showed 0 outliers."""
+    from api.services.registration import MAX_KEYPOINTS_RETURNED, _keypoint_sample
+
+    rng = np.random.default_rng(0)
+    conf = rng.random(900)
+    inl = np.ones(900, bool)
+    inl[rng.choice(900, 60, replace=False)] = False
+    conf[inl] += 1.0  # every inlier outranks every outlier
+    idx = _keypoint_sample(conf, inl)
+    assert len(idx) == MAX_KEYPOINTS_RETURNED
+    assert len(set(idx.tolist())) == len(idx)
+    assert (~inl[idx]).sum() == 60  # all outliers fit within the 30% share
+    assert np.all(np.diff(conf[idx]) <= 0)  # most confident first
+
+
+def test_keypoint_sample_small_and_outlier_heavy_sets():
+    from api.services.registration import _keypoint_sample
+
+    conf = np.linspace(1, 0, 20)
+    inl = np.zeros(20, bool)
+    inl[:3] = True
+    idx = _keypoint_sample(conf, inl)
+    assert sorted(idx.tolist()) == list(range(20))  # fewer than the cap: everything
