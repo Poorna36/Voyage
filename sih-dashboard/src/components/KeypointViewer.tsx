@@ -6,21 +6,21 @@ import { DeepZoomInspector } from './DeepZoomInspector';
 import ohrcImg from '../assets/images/ohrc_orbital_fallback.jpg';
 import lroImg from '../assets/images/lro_reference_baseline_1788336850293.jpg';
 
-// Derive sensor label + GSD from pair_id as a best-effort lookup
+// Sensor label from pair_id while the pair's metadata loads. GSD is never guessed.
 function inferSensorLabel(pairId: string): { srcLabel: string; srcGsd: string; refLabel: string; refGsd: string } {
   const pid = pairId.toLowerCase();
   if (pid.includes('tmc')) {
-    return { srcLabel: 'CH-2 TMC-2', srcGsd: '5.0m/px', refLabel: 'LRO NAC', refGsd: '0.5m/px' };
+    return { srcLabel: 'CH-2 TMC-2', srcGsd: '—', refLabel: 'LRO NAC', refGsd: '—' };
   }
   if (pid.includes('iirs')) {
-    return { srcLabel: 'CH-2 IIRS', srcGsd: '80m/px', refLabel: 'LRO NAC', refGsd: '0.5m/px' };
+    return { srcLabel: 'CH-2 IIRS', srcGsd: '—', refLabel: 'LRO NAC', refGsd: '—' };
   }
   // Custom uploads: try to read from ID prefix
   if (pid.includes('custom') && pid.includes('tmc')) {
-    return { srcLabel: 'CH-2 TMC-2', srcGsd: '5.0m/px', refLabel: 'LRO NAC', refGsd: '0.5m/px' };
+    return { srcLabel: 'CH-2 TMC-2', srcGsd: '—', refLabel: 'LRO NAC', refGsd: '—' };
   }
   // Default: OHRC
-  return { srcLabel: 'CH-2 OHRC', srcGsd: '0.31m/px', refLabel: 'LRO NAC', refGsd: '0.5m/px' };
+  return { srcLabel: 'CH-2 OHRC', srcGsd: '—', refLabel: 'LRO NAC', refGsd: '—' };
 }
 
 type LineFilter = 'both' | 'inliers' | 'outliers';
@@ -35,6 +35,8 @@ interface KeypointViewerProps {
   refSensor?: string;
   srcGsd?: string;
   refGsd?: string;
+  /** Source pixel scale in metres, when known */
+  gsdM?: number;
 }
 
 export const KeypointViewer: React.FC<KeypointViewerProps> = ({
@@ -46,6 +48,7 @@ export const KeypointViewer: React.FC<KeypointViewerProps> = ({
   refSensor,
   srcGsd: srcGsdProp,
   refGsd: refGsdProp,
+  gsdM,
 }) => {
   // Resolve sensor labels: prefer explicit props, fall back to pair-id inference
   const inferred = inferSensorLabel(pairId);
@@ -499,7 +502,7 @@ export const KeypointViewer: React.FC<KeypointViewerProps> = ({
         {/* MODE 5: LOSSLESS DEEP-ZOOM SUB-PIXEL LOUPE */}
         {viewMode === 'deepzoom' && (
           <div className="w-full h-full p-2">
-            <DeepZoomInspector pairId={pairId} gsdM={0.31} onProbeCoord={onProbeCoord} />
+            <DeepZoomInspector pairId={pairId} gsdM={gsdM} onProbeCoord={onProbeCoord} />
           </div>
         )}
 

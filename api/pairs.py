@@ -18,7 +18,7 @@ real craters) showed another target's data.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Set
+from typing import Any, Dict, Optional, Set
 
 from fastapi import HTTPException
 
@@ -64,3 +64,63 @@ def require_pair_id(raw: str) -> str:
     if resolved is None:
         raise HTTPException(status_code=404, detail=f"Unknown pair or target '{raw}'")
     return resolved
+
+
+def pair_metadata(pair_id: str) -> Optional[Dict[str, Any]]:
+    """Metadata for a resolved pair, from one place.
+
+    1. The manifest entry (curated pairs and uploads) describes the images
+       that are actually processed, so it wins.
+    2. A catalog crater without a manifest pair: location and illumination
+       from the catalog. Its imagery is generated, so its pixel scale is not
+       known and ``gsd_m`` is ``None``.
+    3. A processed folder with neither: nothing is known beyond the ID.
+
+    There used to be a third table of "presets" in the pipeline route that
+    shadowed the manifest with different GSD, sun angle and crater density
+    for the same pairs, so the header, the Findings page and the engine
+    each showed different numbers.
+    """
+    from api.manifest import find_pair
+    from api.routes.science import CRATER_CATALOG
+
+    clean_id = pair_id.strip().lower()
+    pair = find_pair(clean_id)
+    if pair is not None:
+        return pair
+
+    for c in CRATER_CATALOG:
+        if c["id"] == clean_id:
+            region = str(c.get("region", "")).lower()
+            polar = abs(c["lat"]) > 65
+            terrain = "polar_highland" if polar else ("highland" if "highland" in region else None)
+            return {
+                "pair_id": c["id"],
+                "name": c["name"],
+                "src": {
+                    "sensor": "OHRC",
+                    "gsd_m": None,
+                    "solar_incidence_deg": c.get("solar_incidence_deg"),
+                    "solar_azimuth_deg": c.get("solar_azimuth_deg"),
+                },
+                "ref": {"type": "LRO_NAC", "gsd_m": None},
+                "terrain_class": terrain,
+                "latitude_center_deg": c["lat"],
+                "longitude_center_deg": c["lon"],
+                "imagery": "generated",
+            }
+
+    if (_processed_dir() / clean_id).is_dir():
+        return {"pair_id": clean_id, "name": clean_id.replace("_", " ").title(), "src": {}, "ref": {}}
+    return None
+
+
+def pair_gsd_m(pair: Optional[Dict[str, Any]]) -> Optional[float]:
+    """Source pixel scale in metres, or None when it is not known."""
+    if not pair:
+        return None
+    value = (pair.get("src") or {}).get("gsd_m")
+    try:
+        return float(value) if value else None
+    except (TypeError, ValueError):
+        return None

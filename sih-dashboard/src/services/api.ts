@@ -363,8 +363,8 @@ export interface CropDataResponse {
   pair_id: string;
   zoom_level: number;
   norm_coord: [number, number];
-  effective_gsd_m: number;
-  scale_cm_per_px: number;
+  effective_gsd_m: number | null;
+  scale_cm_per_px: number | null;
   src_crop_base64: string;
   ref_crop_base64: string;
   dn_stats: {

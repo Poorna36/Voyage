@@ -813,8 +813,11 @@ def get_telemetry_diagnostics(pair_id: PairId):
     resolved = _resolve_pair_id(pair_id)
     record = load_pair_record(resolved)
     trans = record.get("transformation") or {}
-    crater = _catalog_crater(resolved)
-    gsd_m = 0.31 if crater and abs(crater["lat"]) > 60 else 0.5
+    from api.pairs import pair_gsd_m, pair_metadata
+
+    pair = pair_metadata(resolved) or {}
+    src_meta = pair.get("src") or {}
+    gsd_m = pair_gsd_m(pair)
     dx_px = trans.get("translation_dx_px")
     dy_px = trans.get("translation_dy_px")
 
@@ -829,16 +832,16 @@ def get_telemetry_diagnostics(pair_id: PairId):
         candidate_count=record.get("candidate_count") or 0,
         spatial_coverage=record.get("spatial_coverage") or 0.0,
         grid_density_std=record.get("grid_density_std"),
-        solar_incidence_deg=crater["solar_incidence_deg"] if crater else None,
-        solar_azimuth_deg=crater["solar_azimuth_deg"] if crater else None,
+        solar_incidence_deg=src_meta.get("solar_incidence_deg"),
+        solar_azimuth_deg=src_meta.get("solar_azimuth_deg"),
         matcher_winner=record.get("matcher_winner"),
         runtime_s=record.get("runtime_s") or 0.0,
         utc=record.get("utc") or record.get("generated_utc") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         homography_matrix=trans.get("homography_matrix"),
         translation_dx_px=dx_px,
         translation_dy_px=dy_px,
-        translation_dx_m=trans.get("translation_dx_m", round(dx_px * gsd_m, 2) if dx_px is not None else None),
-        translation_dy_m=trans.get("translation_dy_m", round(dy_px * gsd_m, 2) if dy_px is not None else None),
+        translation_dx_m=round(dx_px * gsd_m, 2) if dx_px is not None and gsd_m else None,
+        translation_dy_m=round(dy_px * gsd_m, 2) if dy_px is not None and gsd_m else None,
         rotation_deg=trans.get("rotation_deg"),
         scale_factor=trans.get("scale_factor"),
         truth=record.get("truth"),
