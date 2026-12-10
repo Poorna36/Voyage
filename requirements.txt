@@ -41,7 +41,7 @@ pydegensac>=0.1.2
 
 # Progress & Utilities
 tqdm>=4.65.0
-requests>=2.30.0
+requests>=2.34.2
 
 # Neural Matchers (LightGlue): not on PyPI. Pinned to a commit so builds are
 # reproducible and an upstream push cannot change what gets installed.
