@@ -16,7 +16,7 @@ sympy>=1.12
 
 # Image Processing & Computer Vision
 opencv-python>=4.8.0
-pillow>=9.5.0
+pillow>=12.3.0
 matplotlib>=3.7.0
 
 # Geospatial & Remote Sensing
