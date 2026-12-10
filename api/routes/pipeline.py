@@ -78,6 +78,7 @@ def run_pipeline(request: PipelineRunRequest):
         PROCESSED_DIR,
         benchmark_entry,
         load_pair_record,
+        measured_fields,
         pick_winner,
         save_pair_record,
     )
@@ -126,6 +127,8 @@ def run_pipeline(request: PipelineRunRequest):
         benchmarks[r.matcher] = benchmark_entry(r)
     record["matcher_benchmarks"] = benchmarks
     record["matcher_winner"] = pick_winner(benchmarks)
+    # Telemetry and the 2D view describe the latest run, not pair generation.
+    record.update(measured_fields(result))
     save_pair_record(resolved, record)
 
     src_meta = pair.get("src", {})

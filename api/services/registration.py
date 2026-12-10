@@ -38,6 +38,9 @@ MATCHER_IDS = ("sift", "lnift", "rift2", "lightglue", "crater")
 MIN_MATCHES_FOR_MODEL = 8
 INLIER_THRESHOLD_PX = 3.0
 MAX_KEYPOINTS_RETURNED = 300
+# Share of the returned sample reserved for outliers, so the viewer can show
+# what MAGSAC++ rejected (a top-confidence cut is almost all inliers).
+MAX_OUTLIER_SHARE = 0.3
 
 
 def _matcher_factory(matcher_id: str) -> Callable[[], Any]:
@@ -242,6 +245,24 @@ def checkpoint_rmse(H: np.ndarray, truth: np.ndarray, shape: tuple, step: int = 
     return float(np.sqrt(np.mean(np.sum((est - true) ** 2, axis=1))))
 
 
+def _keypoint_sample(confidence: np.ndarray, inliers: np.ndarray) -> np.ndarray:
+    """Indices of the matches to return, highest confidence first.
+
+    Up to ``MAX_OUTLIER_SHARE`` of the sample is outliers; the rest is the
+    most confident inliers. The full counts are reported separately
+    (``candidate_count``, ``inlier_count``), so a sample never stands in for
+    the totals.
+    """
+    by_conf = np.argsort(-confidence, kind="stable")
+    out_idx = by_conf[~inliers[by_conf]]
+    in_idx = by_conf[inliers[by_conf]]
+    n_out = min(len(out_idx), int(MAX_KEYPOINTS_RETURNED * MAX_OUTLIER_SHARE))
+    n_in = min(len(in_idx), MAX_KEYPOINTS_RETURNED - n_out)
+    n_out = min(len(out_idx), MAX_KEYPOINTS_RETURNED - n_in)  # fill with outliers if inliers run out
+    chosen = np.concatenate([in_idx[:n_in], out_idx[:n_out]])
+    return chosen[np.argsort(-confidence[chosen], kind="stable")]
+
+
 def register(
     src: np.ndarray,
     ref: np.ndarray,
@@ -316,7 +337,7 @@ def register(
             setattr(out, name, None)
 
     conf = result.confidence
-    order = np.argsort(-conf)[:MAX_KEYPOINTS_RETURNED]
+    order = _keypoint_sample(conf, inl)
     out.keypoints = [
         {
             "id": int(rank + 1),

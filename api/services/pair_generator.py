@@ -46,19 +46,18 @@ HIGHLANDS_PATH = SAMPLE_DIR / "img1_highlands.jpg"
 GT_SCHEMA_VERSION = 2
 
 
-def build_ground_truth_record(
-    pair_id: str,
-    result: "RegistrationResult",
-    truth_info: Optional[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """The ground_truth.json payload: measured registration plus the known warp."""
+def measured_fields(result: "RegistrationResult") -> Dict[str, Any]:
+    """The record fields one registration run measures.
+
+    Pair generation writes them for its SIFT run, and every pipeline run
+    overwrites them, so telemetry and the 2D view always describe the
+    latest run on the pair.
+    """
     summary = result.summary()
     return {
-        "schema_version": GT_SCHEMA_VERSION,
-        "pair_id": pair_id,
-        "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "truth": truth_info,
-        "matcher_winner": result.matcher if result.status == "registered" else None,
+        "run_matcher": result.matcher,
+        "run_status": result.status,
+        "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "rmse_px": summary["gt_rmse_px"] if summary["gt_rmse_px"] is not None else summary["residual_rmse_px"],
         "rmse_kind": "checkpoint_vs_truth" if summary["gt_rmse_px"] is not None else "inlier_residual",
         "inlier_ratio": summary["inlier_ratio"],
@@ -77,6 +76,22 @@ def build_ground_truth_record(
             "scale_factor": summary["scale_factor"],
         },
         "keypoints": result.keypoints,
+    }
+
+
+def build_ground_truth_record(
+    pair_id: str,
+    result: "RegistrationResult",
+    truth_info: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """The ground_truth.json payload: measured registration plus the known warp."""
+    return {
+        "schema_version": GT_SCHEMA_VERSION,
+        "pair_id": pair_id,
+        "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "truth": truth_info,
+        "matcher_winner": result.matcher if result.status == "registered" else None,
+        **measured_fields(result),
         "matcher_benchmarks": {result.matcher: benchmark_entry(result)},
     }
 

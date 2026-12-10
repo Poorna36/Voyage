@@ -591,6 +591,8 @@ export function App() {
                 srcGsd={pairSensorInfo?.srcGsd}
                 refGsd={pairSensorInfo?.refGsd}
                 gsdM={selectedScene.gsdM}
+                totalMatches={activeTelemetry.candidateCount}
+                totalInliers={activeTelemetry.inlierCount}
               />
             </div>
           )}

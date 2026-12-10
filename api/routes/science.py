@@ -777,7 +777,11 @@ def get_spectral_data(scene_id: PairId):
 
 @router.get("/keypoints/{pair_id}", response_model=List[KeypointMatch])
 def get_keypoints(pair_id: PairId):
-    """Retrieve real LightGlue & MAGSAC++ 2D keypoint correspondence pairs."""
+    """A sample (at most 300) of the matches measured by the pair's latest run.
+
+    Up to 30% of the sample are outliers. The totals are ``candidate_count``
+    and ``inlier_count`` in ``/api/science/telemetry/{pair_id}``.
+    """
     return _load_real_keypoints(pair_id)
 
 
