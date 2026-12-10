@@ -28,7 +28,7 @@ const ZOOM_PRESETS = [1.0, 2.0, 4.0, 8.0, 16.0];
 
 export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
   pairId = 'shiv_shakti',
-  gsdM = 0.31,
+  gsdM,
   onProbeCoord,
 }) => {
   const [normX, setNormX] = useState<number>(0.5);
@@ -206,8 +206,9 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
 
   const srcImg = cropData?.src_crop_base64 || ohrcFallback;
   const refImg = cropData?.ref_crop_base64 || lroFallback;
-  const effectiveGsd = cropData?.effective_gsd_m || gsdM / zoomLevel;
-  const scaleCm = cropData?.scale_cm_per_px || effectiveGsd * 100;
+  // Unknown pixel scale stays unknown (null) rather than defaulting to a sensor guess.
+  const effectiveGsd = cropData?.effective_gsd_m ?? (gsdM ? gsdM / zoomLevel : null);
+  const scaleCm = cropData?.scale_cm_per_px ?? (effectiveGsd !== null ? effectiveGsd * 100 : null);
 
   return (
     <div
@@ -226,7 +227,7 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
                 High-Resolution Pixel Inspector
               </span>
               <span className="px-1.5 py-0.5 rounded bg-white/10 text-white/80 border border-white/15 text-[9px] font-mono">
-                {scaleCm.toFixed(1)} cm/px
+                {scaleCm !== null ? `${scaleCm.toFixed(1)} cm/px` : '— cm/px'}
               </span>
               {isLoading && <RefreshCw size={11} className="animate-spin text-[#2997FF]" />}
             </div>
@@ -589,7 +590,7 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
             </div>
             <div className="flex items-center gap-1.5">
               <span className="text-white/40">RESOLUTION:</span>
-              <span className="font-semibold text-emerald-300">{scaleCm.toFixed(1)} cm/px</span>
+              <span className="font-semibold text-emerald-300">{scaleCm !== null ? `${scaleCm.toFixed(1)} cm/px` : '— cm/px'}</span>
             </div>
           </div>
         </div>

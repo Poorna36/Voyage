@@ -393,15 +393,17 @@ def get_pair_crop(
     Image.fromarray(ref_arr).save(buf_r, format="PNG")
     ref_b64 = f"data:image/png;base64,{base64.b64encode(buf_r.getvalue()).decode('utf-8')}"
 
-    base_gsd = 0.31 if "ohr" in clean_id or "shiv" in clean_id else 0.50
-    effective_gsd = round(base_gsd / max(1.0, zoom), 4)
+    from api.pairs import pair_gsd_m, pair_metadata
+
+    base_gsd = pair_gsd_m(pair_metadata(resolved))
+    effective_gsd = round(base_gsd / max(1.0, zoom), 4) if base_gsd else None
 
     return {
         "pair_id": pair_id,
         "zoom_level": zoom,
         "norm_coord": [norm_x, norm_y],
         "effective_gsd_m": effective_gsd,
-        "scale_cm_per_px": round(effective_gsd * 100.0, 1),
+        "scale_cm_per_px": round(effective_gsd * 100.0, 1) if effective_gsd else None,
         "src_crop_base64": src_b64,
         "ref_crop_base64": ref_b64,
         "dn_stats": {
@@ -880,7 +882,7 @@ def upload_dataset_files(
     # GSD: if not extracted from metadata, use the sensor's nominal GSD and say so
     gsd_source = "metadata"
     if gsd_m is None:
-        gsd_m = 0.31 if "OHRC" in effective_sensor.upper() else (5.0 if "TMC" in effective_sensor.upper() else 80.0)
+        gsd_m = 0.25 if "OHRC" in effective_sensor.upper() else (5.0 if "TMC" in effective_sensor.upper() else 80.0)
         gsd_source = "nominal_for_sensor"
 
     # Coordinates come only from a label footprint; without one they stay unknown.
@@ -1028,13 +1030,11 @@ def get_pair(pair_id: PairId):
         if pair["pair_id"] == pair_id:
             return pair
 
-    clean_id = pair_id.lower().strip()
-    from api.routes.pipeline import CRATER_PRESETS
-    if clean_id in CRATER_PRESETS:
-        return CRATER_PRESETS[clean_id]
-    for k, v in CRATER_PRESETS.items():
-        if k in clean_id or clean_id in k:
-            return v
+    from api.pairs import pair_metadata, resolve_pair_id
 
+    resolved = resolve_pair_id(pair_id)
+    pair = pair_metadata(resolved) if resolved else None
+    if pair is not None:
+        return pair
     raise HTTPException(status_code=404, detail=f"Pair '{pair_id}' not found")
 

@@ -48,8 +48,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const scaleFactor = telemetry.scaleFactor ?? null;
   const dxPx = telemetry.translationDxPx ?? null;
   const dyPx = telemetry.translationDyPx ?? null;
-  const dxM = telemetry.translationDxM ?? (dxPx !== null ? dxPx * (selectedScene.gsdM || 0.31) : null);
-  const dyM = telemetry.translationDyM ?? (dyPx !== null ? dyPx * (selectedScene.gsdM || 0.31) : null);
+  const dxM = telemetry.translationDxM ?? (dxPx !== null && selectedScene.gsdM ? dxPx * selectedScene.gsdM : null);
+  const dyM = telemetry.translationDyM ?? (dyPx !== null && selectedScene.gsdM ? dyPx * selectedScene.gsdM : null);
 
   // Matcher benchmark table: only matchers the backend actually ran
   const MATCHER_NAMES: Record<string, string> = {
@@ -406,7 +406,7 @@ Selenographic Latitude : ${selectedScene.lat}°
 Selenographic Longitude: ${selectedScene.lon}°
 Terrain Classification : ${selectedScene.terrainClass?.toUpperCase()}
 Solar Illumination     : Incidence ${selectedScene.solarIncidenceDeg}° | Azimuth ${selectedScene.solarAzimuthDeg}°
-Spatial Resolution GSD : ${selectedScene.gsdM} m/pixel
+Spatial Resolution GSD : ${selectedScene.gsdM ?? 'unknown'} m/pixel
 
 [1] CO-REGISTRATION ACCURACY VERIFICATION
 --------------------------------------------------------------------------------
@@ -469,9 +469,9 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
             <span className="text-white/20">·</span>
             <span>Terrain: <strong className="text-white font-medium capitalize">{selectedScene.terrainClass?.replace('_', ' ') || '—'}</strong></span>
             <span className="text-white/20">·</span>
-            <span>Sun Angle: <strong className="text-white font-mono">{selectedScene.solarIncidenceDeg ?? '—'}°</strong></span>
+            <span>Sun Angle: <strong className="text-white font-mono">{selectedScene.solarIncidenceDeg != null ? `${selectedScene.solarIncidenceDeg}°` : '—'}</strong></span>
             <span className="text-white/20">·</span>
-            <span>GSD: <strong className="text-white font-mono">{selectedScene.gsdM ?? '—'}m/px</strong></span>
+            <span>GSD: <strong className="text-white font-mono">{selectedScene.gsdM != null ? `${selectedScene.gsdM}m/px` : '—'}</strong></span>
           </p>
         </div>
 
@@ -918,7 +918,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
             <div className="flex items-center justify-between text-xs">
               <span className="text-white/60 font-medium">Solar Illumination Invariance:</span>
               <span className="font-mono text-white text-xs font-semibold">
-                Sun Incidence {selectedScene.solarIncidenceDeg ?? '—'}° · Azimuth {selectedScene.solarAzimuthDeg ?? 178.5}°
+                Sun Incidence {selectedScene.solarIncidenceDeg != null ? `${selectedScene.solarIncidenceDeg}°` : '—'} · Azimuth {selectedScene.solarAzimuthDeg ?? 178.5}°
               </span>
             </div>
             <div className="flex items-center justify-between text-xs">

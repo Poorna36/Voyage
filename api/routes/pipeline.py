@@ -16,10 +16,8 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from api.manifest import find_pair
 from api.services import run_history
 from api.security import BodyId, PairId
-from api.services import pair_generator
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
@@ -52,124 +50,12 @@ class PipelineResult(BaseModel):
     timestamp: str
 
 
-# Selenographic Landing Site Presets (bidirectional synchronization with frontend)
-CRATER_PRESETS: Dict[str, Dict[str, Any]] = {
-    "boguslawsky": {
-        "pair_id": "boguslawsky",
-        "name": "Boguslawsky Crater (South Pole)",
-        "src": {"sensor": "OHRC", "product_id": "ch2_ohr_ncp_20200827_d18", "gsd_m": 0.31, "solar_incidence_deg": 68.2, "solar_azimuth_deg": 178.5},
-        "ref": {"type": "NAC", "product_id": "nac_M123456789", "gsd_m": 0.50},
-        "overlap_fraction": 0.94,
-        "terrain_class": "polar_highland",
-        "latitude_center_deg": -72.8,
-        "longitude_center_deg": 43.1,
-        "crater_density_per_km2": 4.7,
-    },
-    "manzinus": {
-        "pair_id": "manzinus",
-        "name": "Manzinus C (Sub-polar)",
-        "src": {"sensor": "OHRC", "product_id": "ch2_ohr_ncp_20200901_d18", "gsd_m": 0.31, "solar_incidence_deg": 71.4, "solar_azimuth_deg": 162.3},
-        "ref": {"type": "NAC", "product_id": "nac_M234567890", "gsd_m": 0.50},
-        "overlap_fraction": 0.91,
-        "terrain_class": "polar_highland",
-        "latitude_center_deg": -67.5,
-        "longitude_center_deg": 26.8,
-        "crater_density_per_km2": 3.1,
-    },
-    "shackleton": {
-        "pair_id": "shackleton",
-        "name": "Shackleton Crater (Lunar South Pole)",
-        "src": {"sensor": "OHRC", "product_id": "ch2_ohr_ncp_20210214_d18", "gsd_m": 0.25, "solar_incidence_deg": 88.9, "solar_azimuth_deg": 210.4},
-        "ref": {"type": "NAC", "product_id": "nac_M345678901", "gsd_m": 0.50},
-        "overlap_fraction": 0.88,
-        "terrain_class": "polar",
-        "latitude_center_deg": -89.9,
-        "longitude_center_deg": 0.0,
-        "crater_density_per_km2": 5.2,
-    },
-    "cabeus": {
-        "pair_id": "cabeus",
-        "name": "Cabeus Crater (South Polar PSR)",
-        "src": {"sensor": "OHRC", "product_id": "ch2_ohr_ncp_20201015_d18", "gsd_m": 0.28, "solar_incidence_deg": 84.6, "solar_azimuth_deg": 195.2},
-        "ref": {"type": "NAC", "product_id": "nac_M456789012", "gsd_m": 0.50},
-        "overlap_fraction": 0.92,
-        "terrain_class": "polar_highland",
-        "latitude_center_deg": -84.9,
-        "longitude_center_deg": -35.5,
-        "crater_density_per_km2": 4.1,
-    },
-    "clavius": {
-        "pair_id": "clavius",
-        "name": "Clavius Crater (Southern Highlands)",
-        "src": {"sensor": "OHRC", "product_id": "ch2_ohr_ncp_20201120_d18", "gsd_m": 0.35, "solar_incidence_deg": 62.1, "solar_azimuth_deg": 140.2},
-        "ref": {"type": "NAC", "product_id": "nac_M567890123", "gsd_m": 0.50},
-        "overlap_fraction": 0.96,
-        "terrain_class": "highland",
-        "latitude_center_deg": -58.4,
-        "longitude_center_deg": -14.4,
-        "crater_density_per_km2": 3.8,
-    },
-    "tycho": {
-        "pair_id": "tycho",
-        "name": "Tycho Crater (Central Highlands)",
-        "src": {"sensor": "OHRC", "product_id": "ch2_ohr_ncp_20200812_d18", "gsd_m": 0.25, "solar_incidence_deg": 54.0, "solar_azimuth_deg": 115.0},
-        "ref": {"type": "NAC", "product_id": "nac_M678901234", "gsd_m": 0.50},
-        "overlap_fraction": 0.97,
-        "terrain_class": "highland",
-        "latitude_center_deg": -43.3,
-        "longitude_center_deg": -11.2,
-        "crater_density_per_km2": 2.4,
-    },
-    "equatorial_mare": {
-        "pair_id": "equatorial_mare",
-        "name": "Mare Tranquillitatis (Equatorial Mare)",
-        "src": {"sensor": "OHRC", "product_id": "ch2_ohr_ncp_20210405_d18", "gsd_m": 0.25, "solar_incidence_deg": 35.0, "solar_azimuth_deg": 190.0},
-        "ref": {"type": "NAC", "product_id": "nac_M789012345", "gsd_m": 0.50},
-        "overlap_fraction": 0.98,
-        "terrain_class": "equatorial_mare",
-        "latitude_center_deg": 8.5,
-        "longitude_center_deg": 31.4,
-        "crater_density_per_km2": 1.2,
-    },
-}
 
 def _load_pair(pair_id: str) -> Optional[Dict[str, Any]]:
-    """Metadata for a resolved pair: preset, manifest, catalog crater, or a bare processed pair."""
-    from api.routes.science import CRATER_CATALOG
+    """Metadata for a resolved pair (see api.pairs.pair_metadata)."""
+    from api.pairs import pair_metadata
 
-    clean_id = pair_id.lower().strip()
-
-    if clean_id in CRATER_PRESETS:
-        return CRATER_PRESETS[clean_id]
-
-    pair = find_pair(clean_id)
-    if pair is not None:
-        return pair
-
-    for c in CRATER_CATALOG:
-        if c["id"] == clean_id:
-            polar = abs(c["lat"]) > 65
-            return {
-                "pair_id": c["id"],
-                "name": c["name"],
-                "src": {
-                    "sensor": "OHRC",
-                    "gsd_m": 0.31 if abs(c["lat"]) > 60 else 0.50,
-                    "solar_incidence_deg": c["solar_incidence_deg"],
-                    "solar_azimuth_deg": c["solar_azimuth_deg"],
-                },
-                "ref": {"type": "NAC", "gsd_m": 0.50},
-                "terrain_class": "polar_highland" if polar else ("highland" if "highland" in c.get("region", "").lower() else "mare"),
-                "latitude_center_deg": c["lat"],
-                "longitude_center_deg": c["lon"],
-            }
-
-    # A generated or uploaded pair without manifest metadata: no invented
-    # coordinates or sensor geometry.
-    if (pair_generator.PROCESSED_DIR / clean_id).is_dir():
-        return {"pair_id": clean_id, "name": clean_id.replace("_", " ").title(), "src": {}, "ref": {}}
-
-    return None
+    return pair_metadata(pair_id)
 
 
 @router.post("/run", response_model=PipelineResult)

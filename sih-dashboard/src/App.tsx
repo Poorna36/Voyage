@@ -8,7 +8,7 @@ import { ResultsView } from './components/ResultsView';
 import { AddFilesModal } from './components/AddFilesModal';
 import { WebGlMoonViewer } from './components/landing/WebGlMoonViewer';
 import { useBackendData } from './hooks/useBackendData';
-import { getSlzData, getSpectralData, getTelemetryData, uploadMissionFiles, API_BASE } from './services/api';
+import { getSlzData, getSpectralData, getTelemetryData, getPairDetails, uploadMissionFiles } from './services/api';
 import {
   PipelineStage,
   type PipelineOptions,
@@ -29,31 +29,29 @@ const DEFAULT_SCENE: ScenePreset = {
   lon: 43.1,
   height: 80000,
   terrainClass: 'polar_highland',
-  craterDensity: 4.7,
-  solarIncidenceDeg: 68.2,
-  solarAzimuthDeg: 178.5,
-  gsdM: 0.31,
+  // GSD, sun angles and crater density come from the backend's pair metadata.
   overlayOpacity: 0.75,
   description: 'Primary Chandrayaan-4 SLZ target corridor',
 };
 
-const DEFAULT_TELEMETRY: TelemetryData = {
-  rmsePx: 0.36,
-  ssim: 0.89,
-  inlierRatio: 0.58,
-  inlierCount: 26,
-  candidateCount: 45,
-  spatialCoverage: 0.82,
-  gridDensityStd: 2.3,
-  refinementGainPx: 0.23,
-  solarIncidenceDeg: 68.2,
-  solarEmissionDeg: 2.1,
-  solarAzimuthDeg: 178.5,
-  matcherWinner: 'lightglue',
+// Shown until the backend's measured telemetry arrives: nothing is measured yet.
+const EMPTY_TELEMETRY: TelemetryData = {
+  rmsePx: null,
+  ssim: null,
+  inlierRatio: 0,
+  inlierCount: 0,
+  candidateCount: 0,
+  spatialCoverage: 0,
+  gridDensityStd: null,
+  refinementGainPx: null,
+  solarIncidenceDeg: null,
+  solarEmissionDeg: null,
+  solarAzimuthDeg: null,
+  matcherWinner: null,
   pairId: 'boguslawsky',
-  utc: '2020-08-27T00:30:10.884Z',
-  runtimeS: 4.8,
-  ladderLevel: 2,
+  utc: '',
+  runtimeS: 0,
+  ladderLevel: null,
 };
 
 const DEFAULT_SLZ: SLZDiagnostic = {
@@ -170,37 +168,54 @@ export function App() {
   } | null>(null);
 
   useEffect(() => {
-    // First try to find in already-fetched backendPairs list
-    const found = backendPairs.find(
-      (p) => p.pair_id === selectedScene.id || p.pair_id.toLowerCase() === selectedScene.id.toLowerCase()
-    );
-    if (found) {
+    // The pair's own metadata (manifest entry, or catalog values for catalog
+    // targets) is the one source for sensor, GSD, sun angles and terrain.
+    const sceneId = selectedScene.id;
+    const apply = (data: Record<string, any> | null) => {
+      if (!data) {
+        setPairSensorInfo(null);
+        return;
+      }
+      const src = (data as any).src ?? {};
+      const ref = (data as any).ref ?? {};
+      const fmtGsd = (g: unknown) => (typeof g === 'number' && g > 0 ? `${g}m/px` : '—');
       setPairSensorInfo({
-        srcSensor: `CH-2 ${found.src.sensor}`,
-        srcGsd: `${found.src.gsd_m}m/px`,
-        refSensor: `LRO ${found.ref.type || 'NAC'}`,
-        refGsd: `${found.ref.gsd_m}m/px`,
+        srcSensor: `CH-2 ${src.sensor || 'OHRC'}`,
+        srcGsd: fmtGsd(src.gsd_m),
+        refSensor: `LRO ${ref.type || 'NAC'}`,
+        refGsd: fmtGsd(ref.gsd_m),
       });
+      const num = (v: unknown) => (typeof v === 'number' ? v : undefined);
+      setSelectedScene((prev) =>
+        prev.id !== sceneId
+          ? prev
+          : {
+              ...prev,
+              gsdM: num(src.gsd_m),
+              solarIncidenceDeg: num(src.solar_incidence_deg),
+              solarAzimuthDeg: num(src.solar_azimuth_deg),
+              craterDensity: num((data as any).crater_density_per_km2),
+              terrainClass: ((data as any).terrain_class as TerrainClass | undefined) ?? prev.terrainClass,
+            }
+      );
+    };
+    const found = backendPairs.find((p) => p.pair_id.toLowerCase() === sceneId.toLowerCase());
+    if (found) {
+      apply(found);
       return;
     }
-    // Fallback: fetch directly from /api/datasets/{pair_id}
     if (!isBackendOnline) return;
-    fetch(`${API_BASE}/api/datasets/${encodeURIComponent(selectedScene.id)}`)
-      .then((r) => r.ok ? r.json() : null)
+    let cancelled = false;
+    getPairDetails(sceneId)
       .then((data) => {
-        if (!data) return;
-        const srcSensor = data?.src?.sensor || 'OHRC';
-        const srcGsd = data?.src?.gsd_m ? `${data.src.gsd_m}m/px` : '0.31m/px';
-        const refType = data?.ref?.type || 'NAC';
-        const refGsd = data?.ref?.gsd_m ? `${data.ref.gsd_m}m/px` : '0.5m/px';
-        setPairSensorInfo({
-          srcSensor: `CH-2 ${srcSensor}`,
-          srcGsd,
-          refSensor: `LRO ${refType}`,
-          refGsd,
-        });
+        if (!cancelled) apply(data);
       })
-      .catch(() => setPairSensorInfo(null));
+      .catch(() => {
+        if (!cancelled) setPairSensorInfo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedScene.id, backendPairs, isBackendOnline]);
 
   useEffect(() => {
@@ -303,7 +318,7 @@ export function App() {
   }, [selectedScene.id, isBackendOnline]);
 
   const activeTelemetry = useMemo(() => {
-    const base = liveTelemetry || DEFAULT_TELEMETRY;
+    const base = liveTelemetry || { ...EMPTY_TELEMETRY, pairId: selectedScene.id };
     if (lastPipelineResult && (lastPipelineResult.pair_id === selectedScene.id || selectedScene.id.includes(lastPipelineResult.pair_id)) && lastPipelineResult.metrics) {
       const m = lastPipelineResult.metrics as Record<string, any>;
       return {
@@ -575,6 +590,7 @@ export function App() {
                 refSensor={pairSensorInfo?.refSensor}
                 srcGsd={pairSensorInfo?.srcGsd}
                 refGsd={pairSensorInfo?.refGsd}
+                gsdM={selectedScene.gsdM}
               />
             </div>
           )}
