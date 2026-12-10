@@ -1,0 +1,182 @@
+{
+  "manifest_inspection": [
+    {
+      "pair_id": "langrenus",
+      "product_id": "CH2_OHR_LANGRENUS_01",
+      "src_path": "data/processed/langrenus/src.tif",
+      "ref_path": "data/processed/langrenus/ref.tif",
+      "gt_path": "data/processed/langrenus/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/langrenus/ground_truth.json) but file absent from disk (.gitkeep only)"
+    },
+    {
+      "pair_id": "alphonsus",
+      "product_id": "CH2_OHR_ALPHONSUS_01",
+      "src_path": "data/processed/alphonsus/src.tif",
+      "ref_path": "data/processed/alphonsus/ref.tif",
+      "gt_path": "data/processed/alphonsus/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/alphonsus/ground_truth.json) but file absent from disk (.gitkeep only)"
+    },
+    {
+      "pair_id": "theophilus",
+      "product_id": "CH2_OHR_THEOPHILUS_01",
+      "src_path": "data/processed/theophilus/src.tif",
+      "ref_path": "data/processed/theophilus/ref.tif",
+      "gt_path": "data/processed/theophilus/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/theophilus/ground_truth.json) but file absent from disk (.gitkeep only)"
+    },
+    {
+      "pair_id": "kepler",
+      "product_id": "CH2_OHR_KEPLER_01",
+      "src_path": "data/processed/kepler/src.tif",
+      "ref_path": "data/processed/kepler/ref.tif",
+      "gt_path": "data/processed/kepler/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/kepler/ground_truth.json) but file absent from disk (.gitkeep only)"
+    },
+    {
+      "pair_id": "plato",
+      "product_id": "CH2_OHR_PLATO_01",
+      "src_path": "data/processed/plato/src.tif",
+      "ref_path": "data/processed/plato/ref.tif",
+      "gt_path": "data/processed/plato/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/plato/ground_truth.json) but file absent from disk (.gitkeep only)"
+    },
+    {
+      "pair_id": "aristarchus",
+      "product_id": "CH2_OHR_ARISTARCHUS_01",
+      "src_path": "data/processed/aristarchus/src.tif",
+      "ref_path": "data/processed/aristarchus/ref.tif",
+      "gt_path": "data/processed/aristarchus/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/aristarchus/ground_truth.json) but file absent from disk (.gitkeep only)"
+    },
+    {
+      "pair_id": "apollo11",
+      "product_id": "CH2_OHR_APOLLO11_01",
+      "src_path": "data/processed/apollo11/src.tif",
+      "ref_path": "data/processed/apollo11/ref.tif",
+      "gt_path": "data/processed/apollo11/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/apollo11/ground_truth.json) but file absent from disk (.gitkeep only)"
+    },
+    {
+      "pair_id": "shiv_shakti",
+      "product_id": "CH2_OHR_SHIV_SHAKTI_01",
+      "src_path": "data/processed/shiv_shakti/src.tif",
+      "ref_path": "data/processed/shiv_shakti/ref.tif",
+      "gt_path": "data/processed/shiv_shakti/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/shiv_shakti/ground_truth.json) but file absent from disk (.gitkeep only)"
+    },
+    {
+      "pair_id": "clavius",
+      "product_id": "CH2_OHR_CLAVIUS_01",
+      "src_path": "data/processed/clavius/src.tif",
+      "ref_path": "data/processed/clavius/ref.tif",
+      "gt_path": "data/processed/clavius/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/clavius/ground_truth.json) but file absent from disk (.gitkeep only)"
+    },
+    {
+      "pair_id": "cabeus",
+      "product_id": "CH2_OHR_CABEUS_01",
+      "src_path": "data/processed/cabeus/src.tif",
+      "ref_path": "data/processed/cabeus/ref.tif",
+      "gt_path": "data/processed/cabeus/ground_truth.json",
+      "src_exists": false,
+      "ref_exists": false,
+      "gt_exists": false,
+      "files_on_disk": false,
+      "gt_status": "Specified in manifest (data/processed/cabeus/ground_truth.json) but file absent from disk (.gitkeep only)"
+    }
+  ],
+  "real_texture_eval": {
+    "sift_ratio_ransac": {
+      "matches_mean": 28.5,
+      "inliers_mean": 28.5,
+      "precision_mean": 1.0,
+      "recall_mean": 0.032367939180354875,
+      "f1_mean": 0.06266348136693839,
+      "failures": 0,
+      "runtime_mean": 0.02295502821604411
+    },
+    "sift_noratio_ransac": {
+      "matches_mean": 29.033333333333335,
+      "inliers_mean": 29.033333333333335,
+      "precision_mean": 1.0,
+      "recall_mean": 0.032967166119805075,
+      "f1_mean": 0.06378821826462716,
+      "failures": 0,
+      "runtime_mean": 0.024054884910583496
+    },
+    "hungarian_dense": {
+      "matches_mean": 13.233333333333333,
+      "inliers_mean": 12.133333333333333,
+      "precision_mean": 0.916757552160029,
+      "recall_mean": 0.013630706503058886,
+      "f1_mean": 0.02684783487940464,
+      "failures": 0,
+      "runtime_mean": 0.01232922871907552
+    },
+    "hungarian_thresholded": {
+      "matches_mean": 12.5,
+      "inliers_mean": 11.433333333333334,
+      "precision_mean": 0.9151437886732005,
+      "recall_mean": 0.012899956742532035,
+      "f1_mean": 0.025425135914252755,
+      "failures": 0,
+      "runtime_mean": 0.0003691275914510091
+    },
+    "spectral_matching": {
+      "matches_mean": 14.9,
+      "inliers_mean": 12.266666666666667,
+      "precision_mean": 0.8221562023574407,
+      "recall_mean": 0.013783206749585504,
+      "f1_mean": 0.027100471633783617,
+      "failures": 0,
+      "runtime_mean": 0.0016777674357096354
+    },
+    "sa_v3": {
+      "matches_mean": 12.666666666666666,
+      "inliers_mean": 12.266666666666667,
+      "precision_mean": 0.9662470862470863,
+      "recall_mean": 0.013783206749585504,
+      "f1_mean": 0.027163863578286596,
+      "failures": 0,
+      "runtime_mean": 0.056087327003479
+    }
+  },
+  "independent_ground_truth_exists": false,
+  "ground_truth_provenance_note": "No independent real lunar pairs or real ground-truth files exist on local disk. data/pairs/manifest.jsonl specifies product IDs and paths in data/processed/, but all data/processed/, data/raw/, and data/calibrated/ directories contain only .gitkeep files. The only lunar imagery available locally is data/sample_images/img1_highlands.jpg and img2_copernicus.png. The condition previously labeled 'real_crops' (now 'real_texture_synthetic_warp') is a synthetic homography warp of a single crop extracted from img1_highlands.jpg, so its ground truth is mathematically generated, not independent."
+}

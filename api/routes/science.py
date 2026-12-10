@@ -1,0 +1,853 @@
+"""
+backend/api/routes/science.py
+------------------------------
+Serves lunar scientific datasets:
+- Safe Landing Zone (SLZ) hazard diagnostics & safety scores
+- IIRS Hyperspectral 3.0 µm OH/H2O absorption curves
+- 2D Keypoint correspondence and homography diagnostics
+- Lunar crater physical catalog & PSR status
+"""
+import json
+import math
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from api.security import PairId
+from api.services import pair_generator
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/science", tags=["science"])
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+GT_DIR = PROJECT_ROOT / "data" / "metadata" / "gt"
+
+
+# ── Pydantic Models ──
+
+class SLZDiagnostic(BaseModel):
+    slope_deg: float
+    slope_threshold_deg: float
+    slope_pass_rate: float
+    boulder_clearance_m: float
+    boulder_threshold_m: float
+    boulder_pass_rate: float
+    overall_safety_score: float
+    go_no_go: str  # 'GO' | 'MARGINAL' | 'NO-GO'
+    terrain_roughness_cm: Optional[float] = None
+    crater_density_km2: Optional[float] = None
+    optimal_landing_site: Optional[Dict[str, Any]] = None
+    # How these numbers were obtained. None of them is a DEM-based hazard analysis:
+    #   "curated_reference"         hand-entered values for the preset targets
+    #   "catalog_slope_heuristic"   derived from the catalog floor inclination
+    #   "image_gradient_heuristic"  derived from image gradients of an uploaded pair
+    source: str = "catalog_slope_heuristic"
+
+
+class SpectralPoint(BaseModel):
+    wavelength: float
+    reflectance: float
+
+
+class SpectralData(BaseModel):
+    pair_id: str
+    sensor: str
+    band: int
+    probe_coord: List[float]
+    data: List[SpectralPoint]
+    absorption_trough_wavelength: float
+    absorption_depth: float
+    # The curve is a model built from the catalog's absorption depth, not a
+    # spectrum extracted from IIRS data.
+    source: str = "modelled_from_catalog"
+
+
+class KeypointMatch(BaseModel):
+    id: int
+    src_xy: List[float]
+    ref_xy: List[float]
+    confidence: float
+    is_inlier: bool
+    is_shadow_outlier: bool
+    refined_delta: List[float]
+    refine_sharpness: float
+
+
+class TelemetryDiagnostic(BaseModel):
+    """Measured registration telemetry. ``None`` means "not measured"."""
+    pair_id: str
+    rmse_px: Optional[float] = None
+    rmse_kind: Optional[str] = None  # "checkpoint_vs_truth" | "inlier_residual"
+    ssim: Optional[float] = None
+    ncc: Optional[float] = None
+    inlier_ratio: float = 0.0
+    inlier_count: int = 0
+    candidate_count: int = 0
+    spatial_coverage: float = 0.0
+    grid_density_std: Optional[float] = None
+    refinement_gain_px: Optional[float] = None
+    solar_incidence_deg: Optional[float] = None
+    solar_emission_deg: Optional[float] = None
+    solar_azimuth_deg: Optional[float] = None
+    matcher_winner: Optional[str] = None
+    runtime_s: float = 0.0
+    ladder_level: Optional[int] = None
+    utc: Optional[str] = None
+    homography_matrix: Optional[List[List[float]]] = None
+    translation_dx_px: Optional[float] = None
+    translation_dy_px: Optional[float] = None
+    translation_dx_m: Optional[float] = None
+    translation_dy_m: Optional[float] = None
+    rotation_deg: Optional[float] = None
+    scale_factor: Optional[float] = None
+    truth: Optional[Dict[str, Any]] = None
+    matcher_benchmarks: Optional[Dict[str, Any]] = None
+
+
+class CraterDetail(BaseModel):
+    id: str
+    name: str
+    lat: float
+    lon: float
+    height: float
+    diameter_km: float
+    depth_km: float
+    region: str
+    floor_inclination_deg: float
+    wall_slope_deg: float
+    orbit_inclination_deg: float
+    solar_incidence_deg: float
+    solar_azimuth_deg: float
+    water_absorption_depth_pct: float
+    water_ice_concentration_wt_pct: float
+    water_ice_ppm: int
+    psr_status: str
+    subsurface_hydration_level: str
+    surface_temp_kelvin: int
+    frost_index: int
+    spectrometer_band: int
+    description: str
+
+
+# ── Master Datasets ──
+
+SLZ_DATABASE: Dict[str, Dict[str, Any]] = {
+    "boguslawsky": {
+        "slope_deg": 6.8, "slope_threshold_deg": 10.0, "slope_pass_rate": 0.942,
+        "boulder_clearance_m": 3.2, "boulder_threshold_m": 2.0, "boulder_pass_rate": 0.970,
+        "overall_safety_score": 94.2, "go_no_go": "GO", "terrain_roughness_cm": 14.5, "crater_density_km2": 4.7
+    },
+    "manzinus": {
+        "slope_deg": 11.3, "slope_threshold_deg": 10.0, "slope_pass_rate": 0.580,
+        "boulder_clearance_m": 1.4, "boulder_threshold_m": 2.0, "boulder_pass_rate": 0.610,
+        "overall_safety_score": 59.5, "go_no_go": "MARGINAL", "terrain_roughness_cm": 28.2, "crater_density_km2": 3.1
+    },
+    "shackleton": {
+        "slope_deg": 4.2, "slope_threshold_deg": 10.0, "slope_pass_rate": 0.965,
+        "boulder_clearance_m": 2.8, "boulder_threshold_m": 2.0, "boulder_pass_rate": 0.950,
+        "overall_safety_score": 92.0, "go_no_go": "GO", "terrain_roughness_cm": 11.8, "crater_density_km2": 5.2
+    },
+    "cabeus": {
+        "slope_deg": 7.9, "slope_threshold_deg": 10.0, "slope_pass_rate": 0.882,
+        "boulder_clearance_m": 2.1, "boulder_threshold_m": 2.0, "boulder_pass_rate": 0.890,
+        "overall_safety_score": 86.4, "go_no_go": "GO", "terrain_roughness_cm": 18.4, "crater_density_km2": 4.1
+    },
+    "clavius": {
+        "slope_deg": 3.8, "slope_threshold_deg": 10.0, "slope_pass_rate": 0.978,
+        "boulder_clearance_m": 4.1, "boulder_threshold_m": 2.0, "boulder_pass_rate": 0.985,
+        "overall_safety_score": 96.3, "go_no_go": "GO", "terrain_roughness_cm": 8.5, "crater_density_km2": 3.8
+    },
+    "tycho": {
+        "slope_deg": 14.5, "slope_threshold_deg": 10.0, "slope_pass_rate": 0.420,
+        "boulder_clearance_m": 1.1, "boulder_threshold_m": 2.0, "boulder_pass_rate": 0.490,
+        "overall_safety_score": 45.0, "go_no_go": "NO-GO", "terrain_roughness_cm": 36.4, "crater_density_km2": 2.4
+    },
+    "equatorial_mare": {
+        "slope_deg": 2.1, "slope_threshold_deg": 10.0, "slope_pass_rate": 0.991,
+        "boulder_clearance_m": 5.8, "boulder_threshold_m": 2.0, "boulder_pass_rate": 0.999,
+        "overall_safety_score": 98.7, "go_no_go": "GO", "terrain_roughness_cm": 4.2, "crater_density_km2": 1.2
+    }
+}
+
+CRATER_CATALOG: List[Dict[str, Any]] = [
+    # ── South Polar Volatile & Landing Candidate Corridors ──
+    {
+        "id": "boguslawsky", "name": "Boguslawsky Crater", "lat": -72.8, "lon": 43.1, "height": 80000,
+        "diameter_km": 97, "depth_km": 3.4, "region": "South Polar Highlands",
+        "floor_inclination_deg": 4.8, "wall_slope_deg": 18.2, "orbit_inclination_deg": 89.9,
+        "solar_incidence_deg": 68.2, "solar_azimuth_deg": 178.5,
+        "water_absorption_depth_pct": 14.2, "water_ice_concentration_wt_pct": 4.8, "water_ice_ppm": 48000,
+        "psr_status": "Partial Cold Trap", "subsurface_hydration_level": "High",
+        "surface_temp_kelvin": 112, "frost_index": 78, "spectrometer_band": 187,
+        "description": "Primary Chandrayaan-4 SLZ target corridor. Stable micro-cold traps on southern floor."
+    },
+    {
+        "id": "manzinus", "name": "Manzinus C", "lat": -67.5, "lon": 26.8, "height": 95000,
+        "diameter_km": 25, "depth_km": 2.8, "region": "Sub-polar South Rim",
+        "floor_inclination_deg": 7.1, "wall_slope_deg": 22.4, "orbit_inclination_deg": 88.5,
+        "solar_incidence_deg": 71.4, "solar_azimuth_deg": 162.3,
+        "water_absorption_depth_pct": 9.6, "water_ice_concentration_wt_pct": 2.3, "water_ice_ppm": 23000,
+        "psr_status": "Micro Cold Traps", "subsurface_hydration_level": "Moderate",
+        "surface_temp_kelvin": 128, "frost_index": 54, "spectrometer_band": 187,
+        "description": "Sub-polar impact structure. Persistent shadow along the northern rim wall."
+    },
+    {
+        "id": "shackleton", "name": "Shackleton Crater", "lat": -89.9, "lon": 0.0, "height": 65000,
+        "diameter_km": 21, "depth_km": 4.2, "region": "Lunar South Pole (Exact)",
+        "floor_inclination_deg": 2.1, "wall_slope_deg": 31.5, "orbit_inclination_deg": 90.0,
+        "solar_incidence_deg": 88.9, "solar_azimuth_deg": 210.4,
+        "water_absorption_depth_pct": 28.5, "water_ice_concentration_wt_pct": 8.9, "water_ice_ppm": 89000,
+        "psr_status": "Permanently Shadowed (PSR)", "subsurface_hydration_level": "Extreme",
+        "surface_temp_kelvin": 40, "frost_index": 96, "spectrometer_band": 187,
+        "description": "Peak of eternal light on rim with deep ultra-cold permanent shadow inside."
+    },
+    {
+        "id": "cabeus", "name": "Cabeus Crater", "lat": -84.9, "lon": -35.5, "height": 75000,
+        "diameter_km": 100, "depth_km": 4.0, "region": "South Polar PSR Basin",
+        "floor_inclination_deg": 3.5, "wall_slope_deg": 24.1, "orbit_inclination_deg": 89.8,
+        "solar_incidence_deg": 84.6, "solar_azimuth_deg": 195.2,
+        "water_absorption_depth_pct": 22.4, "water_ice_concentration_wt_pct": 6.2, "water_ice_ppm": 62000,
+        "psr_status": "Permanently Shadowed (PSR)", "subsurface_hydration_level": "Extreme",
+        "surface_temp_kelvin": 45, "frost_index": 91, "spectrometer_band": 187,
+        "description": "LCROSS proven volatile repository with pure water-ice crystals and cryogenic volatiles."
+    },
+    {
+        "id": "nobile", "name": "Nobile Crater", "lat": -85.2, "lon": 53.5, "height": 72000,
+        "diameter_km": 73, "depth_km": 3.7, "region": "South Polar Highlands",
+        "floor_inclination_deg": 3.8, "wall_slope_deg": 21.0, "orbit_inclination_deg": 89.5,
+        "solar_incidence_deg": 85.1, "solar_azimuth_deg": 188.0,
+        "water_absorption_depth_pct": 19.8, "water_ice_concentration_wt_pct": 5.4, "water_ice_ppm": 54000,
+        "psr_status": "Permanently Shadowed (PSR)", "subsurface_hydration_level": "High",
+        "surface_temp_kelvin": 55, "frost_index": 85, "spectrometer_band": 187,
+        "description": "NASA VIPER rover target region featuring extensive contiguous micro-cold traps."
+    },
+    {
+        "id": "faustini", "name": "Faustini Crater", "lat": -87.3, "lon": 77.0, "height": 68000,
+        "diameter_km": 39, "depth_km": 3.2, "region": "South Polar Cold Basin",
+        "floor_inclination_deg": 4.1, "wall_slope_deg": 25.4, "orbit_inclination_deg": 89.7,
+        "solar_incidence_deg": 86.8, "solar_azimuth_deg": 202.1,
+        "water_absorption_depth_pct": 24.1, "water_ice_concentration_wt_pct": 7.1, "water_ice_ppm": 71000,
+        "psr_status": "Permanently Shadowed (PSR)", "subsurface_hydration_level": "Extreme",
+        "surface_temp_kelvin": 48, "frost_index": 92, "spectrometer_band": 187,
+        "description": "Extreme cryogenic PSR trap with dense hydroxyl signature."
+    },
+    {
+        "id": "shoemaker", "name": "Shoemaker Crater", "lat": -88.1, "lon": 44.9, "height": 66000,
+        "diameter_km": 51, "depth_km": 3.5, "region": "South Polar Volatile Reserve",
+        "floor_inclination_deg": 3.2, "wall_slope_deg": 28.0, "orbit_inclination_deg": 89.9,
+        "solar_incidence_deg": 87.5, "solar_azimuth_deg": 198.4,
+        "water_absorption_depth_pct": 26.2, "water_ice_concentration_wt_pct": 7.8, "water_ice_ppm": 78000,
+        "psr_status": "Permanently Shadowed (PSR)", "subsurface_hydration_level": "Extreme",
+        "surface_temp_kelvin": 42, "frost_index": 94, "spectrometer_band": 187,
+        "description": "Deep polar depression containing verified anomalous radar backscatter."
+    },
+    {
+        "id": "haworth", "name": "Haworth Crater", "lat": -87.4, "lon": -5.1, "height": 69000,
+        "diameter_km": 35, "depth_km": 3.3, "region": "South Polar PSR Cluster",
+        "floor_inclination_deg": 4.5, "wall_slope_deg": 26.2, "orbit_inclination_deg": 89.8,
+        "solar_incidence_deg": 86.9, "solar_azimuth_deg": 190.5,
+        "water_absorption_depth_pct": 23.5, "water_ice_concentration_wt_pct": 6.8, "water_ice_ppm": 68000,
+        "psr_status": "Permanently Shadowed (PSR)", "subsurface_hydration_level": "Extreme",
+        "surface_temp_kelvin": 44, "frost_index": 90, "spectrometer_band": 187,
+        "description": "Adjacent to Shoemaker and Faustini; high radar circular polarization ratio (CPR)."
+    },
+    {
+        "id": "amundsen", "name": "Amundsen Crater", "lat": -84.5, "lon": 82.8, "height": 78000,
+        "diameter_km": 105, "depth_km": 3.9, "region": "South Polar Highland Rim",
+        "floor_inclination_deg": 3.9, "wall_slope_deg": 22.0, "orbit_inclination_deg": 89.2,
+        "solar_incidence_deg": 84.1, "solar_azimuth_deg": 175.0,
+        "water_absorption_depth_pct": 18.2, "water_ice_concentration_wt_pct": 4.9, "water_ice_ppm": 49000,
+        "psr_status": "Partial Cold Trap", "subsurface_hydration_level": "High",
+        "surface_temp_kelvin": 65, "frost_index": 82, "spectrometer_band": 187,
+        "description": "Large terraced complex crater with illuminated central peaks and frozen floor."
+    },
+    {
+        "id": "malapert", "name": "Malapert Mountain (Peak)", "lat": -84.9, "lon": 12.9, "height": 82000,
+        "diameter_km": 69, "depth_km": 2.4, "region": "South Pole Connecting Ridge",
+        "floor_inclination_deg": 5.2, "wall_slope_deg": 19.5, "orbit_inclination_deg": 89.6,
+        "solar_incidence_deg": 84.8, "solar_azimuth_deg": 182.2,
+        "water_absorption_depth_pct": 12.4, "water_ice_concentration_wt_pct": 3.2, "water_ice_ppm": 32000,
+        "psr_status": "Quasi-Continuous Light", "subsurface_hydration_level": "Moderate",
+        "surface_temp_kelvin": 105, "frost_index": 68, "spectrometer_band": 187,
+        "description": "Artemis III high-priority landing site candidate on continuous illumination ridge."
+    },
+    {
+        "id": "de_gerlache", "name": "de Gerlache Crater", "lat": -88.5, "lon": -87.1, "height": 67000,
+        "diameter_km": 32, "depth_km": 3.1, "region": "South Pole Ridge Rim",
+        "floor_inclination_deg": 3.6, "wall_slope_deg": 27.0, "orbit_inclination_deg": 89.9,
+        "solar_incidence_deg": 87.8, "solar_azimuth_deg": 205.0,
+        "water_absorption_depth_pct": 25.0, "water_ice_concentration_wt_pct": 7.4, "water_ice_ppm": 74000,
+        "psr_status": "Permanently Shadowed (PSR)", "subsurface_hydration_level": "Extreme",
+        "surface_temp_kelvin": 43, "frost_index": 93, "spectrometer_band": 187,
+        "description": "Directly borders the Shackleton connecting ridge; prominent candidate for Artemis."
+    },
+    {
+        "id": "sverdrup", "name": "Sverdrup Crater", "lat": -88.5, "lon": -152.0, "height": 68000,
+        "diameter_km": 35, "depth_km": 3.0, "region": "South Pole Farside Rim",
+        "floor_inclination_deg": 4.0, "wall_slope_deg": 25.1, "orbit_inclination_deg": 89.8,
+        "solar_incidence_deg": 87.9, "solar_azimuth_deg": 208.5,
+        "water_absorption_depth_pct": 24.8, "water_ice_concentration_wt_pct": 7.2, "water_ice_ppm": 72000,
+        "psr_status": "Permanently Shadowed (PSR)", "subsurface_hydration_level": "Extreme",
+        "surface_temp_kelvin": 41, "frost_index": 94, "spectrometer_band": 187,
+        "description": "Deep cryogenic basin lying on the southern farside border."
+    },
+    {
+        "id": "moretus", "name": "Moretus Crater", "lat": -70.6, "lon": -5.8, "height": 88000,
+        "diameter_km": 114, "depth_km": 5.0, "region": "South Central Highlands",
+        "floor_inclination_deg": 4.6, "wall_slope_deg": 24.3, "orbit_inclination_deg": 88.0,
+        "solar_incidence_deg": 70.2, "solar_azimuth_deg": 160.0,
+        "water_absorption_depth_pct": 8.5, "water_ice_concentration_wt_pct": 2.0, "water_ice_ppm": 20000,
+        "psr_status": "Micro Cold Traps", "subsurface_hydration_level": "Moderate",
+        "surface_temp_kelvin": 135, "frost_index": 48, "spectrometer_band": 187,
+        "description": "Towering 2.1km central peak rising out of a deeply sunken crater floor."
+    },
+    {
+        "id": "clavius", "name": "Clavius Crater", "lat": -58.4, "lon": -14.4, "height": 110000,
+        "diameter_km": 225, "depth_km": 4.6, "region": "Southern Highlands",
+        "floor_inclination_deg": 3.4, "wall_slope_deg": 16.8, "orbit_inclination_deg": 85.2,
+        "solar_incidence_deg": 62.1, "solar_azimuth_deg": 140.2,
+        "water_absorption_depth_pct": 6.8, "water_ice_concentration_wt_pct": 1.4, "water_ice_ppm": 14000,
+        "psr_status": "Micro Cold Traps", "subsurface_hydration_level": "Moderate",
+        "surface_temp_kelvin": 165, "frost_index": 38, "spectrometer_band": 187,
+        "description": "Sunlit lunar hydration baseline. Water molecules locked within glass bead impact melt."
+    },
+    {
+        "id": "tycho", "name": "Tycho Crater", "lat": -43.3, "lon": -11.2, "height": 90000,
+        "diameter_km": 86, "depth_km": 4.8, "region": "Central Highlands",
+        "floor_inclination_deg": 8.9, "wall_slope_deg": 26.5, "orbit_inclination_deg": 78.0,
+        "solar_incidence_deg": 54.0, "solar_azimuth_deg": 115.0,
+        "water_absorption_depth_pct": 3.4, "water_ice_concentration_wt_pct": 0.8, "water_ice_ppm": 8000,
+        "psr_status": "Fully Illuminated", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 210, "frost_index": 12, "spectrometer_band": 187,
+        "description": "Prominent Copernican ray system. Fresh impact shock melt with minimal volatile content."
+    },
+
+    # ── Major Equatorial & Nearside Impact Landmarks ──
+    {
+        "id": "copernicus", "name": "Copernicus Crater", "lat": 9.6, "lon": -20.1, "height": 85000,
+        "diameter_km": 93, "depth_km": 3.8, "region": "Oceanus Procellarum / Mare Insularum",
+        "floor_inclination_deg": 5.2, "wall_slope_deg": 28.5, "orbit_inclination_deg": 25.0,
+        "solar_incidence_deg": 42.0, "solar_azimuth_deg": 90.0,
+        "water_absorption_depth_pct": 1.8, "water_ice_concentration_wt_pct": 0.3, "water_ice_ppm": 3000,
+        "psr_status": "Illuminated Basalt", "subsurface_hydration_level": "Negligible",
+        "surface_temp_kelvin": 380, "frost_index": 2, "spectrometer_band": 187,
+        "description": "The Monarch of the Moon. Magnificent terraced walls and central mountain peak cluster."
+    },
+    {
+        "id": "aristarchus", "name": "Aristarchus Crater & Plateau", "lat": 23.7, "lon": -47.4, "height": 80000,
+        "diameter_km": 40, "depth_km": 3.7, "region": "Oceanus Procellarum",
+        "floor_inclination_deg": 6.8, "wall_slope_deg": 31.0, "orbit_inclination_deg": 32.0,
+        "solar_incidence_deg": 38.0, "solar_azimuth_deg": 85.0,
+        "water_absorption_depth_pct": 2.5, "water_ice_concentration_wt_pct": 0.4, "water_ice_ppm": 4000,
+        "psr_status": "Pyroclastic Plateau", "subsurface_hydration_level": "Volcanic Glass Water",
+        "surface_temp_kelvin": 395, "frost_index": 4, "spectrometer_band": 187,
+        "description": "Brightest formation on the Moon with massive regional pyroclastic volcanic deposits."
+    },
+    {
+        "id": "plato", "name": "Plato Crater", "lat": 51.6, "lon": -9.3, "height": 95000,
+        "diameter_km": 101, "depth_km": 1.4, "region": "Mare Imbrium Rim",
+        "floor_inclination_deg": 1.8, "wall_slope_deg": 19.2, "orbit_inclination_deg": 65.0,
+        "solar_incidence_deg": 56.4, "solar_azimuth_deg": 120.0,
+        "water_absorption_depth_pct": 4.5, "water_ice_concentration_wt_pct": 1.1, "water_ice_ppm": 11000,
+        "psr_status": "Dark Flooded Floor", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 240, "frost_index": 18, "spectrometer_band": 187,
+        "description": "Dark lava-flooded walled plain on the northern border of Mare Imbrium."
+    },
+    {
+        "id": "archimedes", "name": "Archimedes Crater", "lat": 29.7, "lon": -4.0, "height": 88000,
+        "diameter_km": 83, "depth_km": 2.1, "region": "Mare Imbrium",
+        "floor_inclination_deg": 2.2, "wall_slope_deg": 17.5, "orbit_inclination_deg": 40.0,
+        "solar_incidence_deg": 46.5, "solar_azimuth_deg": 95.0,
+        "water_absorption_depth_pct": 2.8, "water_ice_concentration_wt_pct": 0.5, "water_ice_ppm": 5000,
+        "psr_status": "Flooded Mare Plain", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 360, "frost_index": 6, "spectrometer_band": 187,
+        "description": "Largest impact crater within the Imbrium basin floor filled with smooth basalt."
+    },
+    {
+        "id": "kepler", "name": "Kepler Crater", "lat": 8.1, "lon": -38.0, "height": 78000,
+        "diameter_km": 32, "depth_km": 2.6, "region": "Oceanus Procellarum",
+        "floor_inclination_deg": 5.8, "wall_slope_deg": 26.0, "orbit_inclination_deg": 22.0,
+        "solar_incidence_deg": 40.0, "solar_azimuth_deg": 92.0,
+        "water_absorption_depth_pct": 2.1, "water_ice_concentration_wt_pct": 0.4, "water_ice_ppm": 4000,
+        "psr_status": "Highland Ejecta Rays", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 385, "frost_index": 3, "spectrometer_band": 187,
+        "description": "Striking bright ray system situated between Oceanus Procellarum and Mare Insularum."
+    },
+    {
+        "id": "theophilus", "name": "Theophilus Crater", "lat": -11.4, "lon": 26.4, "height": 92000,
+        "diameter_km": 100, "depth_km": 4.4, "region": "Sinus Asperitatis / Mare Nectaris",
+        "floor_inclination_deg": 4.2, "wall_slope_deg": 27.5, "orbit_inclination_deg": 30.0,
+        "solar_incidence_deg": 43.5, "solar_azimuth_deg": 98.0,
+        "water_absorption_depth_pct": 3.2, "water_ice_concentration_wt_pct": 0.7, "water_ice_ppm": 7000,
+        "psr_status": "Highland Mountain Complex", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 370, "frost_index": 8, "spectrometer_band": 187,
+        "description": "Magnificent tri-peaked central massif with deep terraced amphitheater walls."
+    },
+    {
+        "id": "ptolemaeus", "name": "Ptolemaeus Crater", "lat": -9.2, "lon": -1.8, "height": 105000,
+        "diameter_km": 153, "depth_km": 2.4, "region": "Central Highlands",
+        "floor_inclination_deg": 1.5, "wall_slope_deg": 14.0, "orbit_inclination_deg": 28.0,
+        "solar_incidence_deg": 44.0, "solar_azimuth_deg": 92.0,
+        "water_absorption_depth_pct": 3.0, "water_ice_concentration_wt_pct": 0.6, "water_ice_ppm": 6000,
+        "psr_status": "Ancient Walled Plain", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 365, "frost_index": 7, "spectrometer_band": 187,
+        "description": "Ancient pre-Imbrian walled plain with exceptionally flat, smooth resurfaced floor."
+    },
+    {
+        "id": "alphonsus", "name": "Alphonsus Crater", "lat": -13.4, "lon": -2.8, "height": 98000,
+        "diameter_km": 119, "depth_km": 2.7, "region": "Central Highlands",
+        "floor_inclination_deg": 2.6, "wall_slope_deg": 18.0, "orbit_inclination_deg": 32.0,
+        "solar_incidence_deg": 45.2, "solar_azimuth_deg": 96.0,
+        "water_absorption_depth_pct": 4.1, "water_ice_concentration_wt_pct": 0.9, "water_ice_ppm": 9000,
+        "psr_status": "Dark Halo Vents (Volcanic)", "subsurface_hydration_level": "Moderate",
+        "surface_temp_kelvin": 360, "frost_index": 10, "spectrometer_band": 187,
+        "description": "Famous for pyroclastic dark halo volcanic eruptive vents and central peak."
+    },
+    {
+        "id": "langrenus", "name": "Langrenus Crater", "lat": -8.9, "lon": 61.1, "height": 95000,
+        "diameter_km": 132, "depth_km": 4.5, "region": "Mare Fecunditatis Eastern Rim",
+        "floor_inclination_deg": 3.1, "wall_slope_deg": 24.0, "orbit_inclination_deg": 29.0,
+        "solar_incidence_deg": 42.8, "solar_azimuth_deg": 88.0,
+        "water_absorption_depth_pct": 2.6, "water_ice_concentration_wt_pct": 0.5, "water_ice_ppm": 5000,
+        "psr_status": "Terraced Rim Complex", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 375, "frost_index": 5, "spectrometer_band": 187,
+        "description": "Prominent eastern limb crater with bright inner walls and double central peak."
+    },
+    {
+        "id": "petavius", "name": "Petavius Crater", "lat": -25.3, "lon": 60.4, "height": 102000,
+        "diameter_km": 177, "depth_km": 3.3, "region": "Southeast Highlands",
+        "floor_inclination_deg": 2.8, "wall_slope_deg": 20.5, "orbit_inclination_deg": 42.0,
+        "solar_incidence_deg": 50.1, "solar_azimuth_deg": 108.0,
+        "water_absorption_depth_pct": 3.9, "water_ice_concentration_wt_pct": 0.8, "water_ice_ppm": 8000,
+        "psr_status": "Floor-Fractured Rille Basin", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 340, "frost_index": 12, "spectrometer_band": 187,
+        "description": "Extraordinary floor-fractured crater with a colossal graben rille slicing across."
+    },
+    {
+        "id": "gassendi", "name": "Gassendi Crater", "lat": -17.5, "lon": -39.9, "height": 92000,
+        "diameter_km": 110, "depth_km": 1.9, "region": "Mare Humorum Northern Border",
+        "floor_inclination_deg": 2.4, "wall_slope_deg": 16.5, "orbit_inclination_deg": 36.0,
+        "solar_incidence_deg": 47.0, "solar_azimuth_deg": 102.0,
+        "water_absorption_depth_pct": 3.5, "water_ice_concentration_wt_pct": 0.7, "water_ice_ppm": 7000,
+        "psr_status": "Fractured Floor Network", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 355, "frost_index": 9, "spectrometer_band": 187,
+        "description": "Lava-flooded floor-fractured plain with central peaks and web of intersecting rilles."
+    },
+    {
+        "id": "bullialdus", "name": "Bullialdus Crater", "lat": -20.7, "lon": -22.2, "height": 84000,
+        "diameter_km": 61, "depth_km": 3.5, "region": "Mare Nubium",
+        "floor_inclination_deg": 4.5, "wall_slope_deg": 26.0, "orbit_inclination_deg": 38.0,
+        "solar_incidence_deg": 48.5, "solar_azimuth_deg": 105.0,
+        "water_absorption_depth_pct": 2.9, "water_ice_concentration_wt_pct": 0.5, "water_ice_ppm": 5000,
+        "psr_status": "Isolated Mare Impact", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 360, "frost_index": 7, "spectrometer_band": 187,
+        "description": "The Copernicus of Mare Nubium. Sharp, pristine rim and well-defined central peaks."
+    },
+    {
+        "id": "grimaldi", "name": "Grimaldi Basin", "lat": -5.2, "lon": -68.6, "height": 115000,
+        "diameter_km": 222, "depth_km": 2.7, "region": "Western Nearside Limb",
+        "floor_inclination_deg": 1.4, "wall_slope_deg": 15.0, "orbit_inclination_deg": 24.0,
+        "solar_incidence_deg": 41.0, "solar_azimuth_deg": 88.0,
+        "water_absorption_depth_pct": 2.2, "water_ice_concentration_wt_pct": 0.4, "water_ice_ppm": 4000,
+        "psr_status": "Dark Basaltic Basin", "subsurface_hydration_level": "Negligible",
+        "surface_temp_kelvin": 385, "frost_index": 3, "spectrometer_band": 187,
+        "description": "Very dark mare patch on western limb with intense localized gravity anomaly (mascon)."
+    },
+
+    # ── North Polar PSR Candidates ──
+    {
+        "id": "hermite", "name": "Hermite Crater", "lat": 86.0, "lon": -89.9, "height": 70000,
+        "diameter_km": 104, "depth_km": 3.8, "region": "Lunar North Pole (Coldest Spot)",
+        "floor_inclination_deg": 3.2, "wall_slope_deg": 24.5, "orbit_inclination_deg": 89.2,
+        "solar_incidence_deg": 86.2, "solar_azimuth_deg": 192.0,
+        "water_absorption_depth_pct": 26.8, "water_ice_concentration_wt_pct": 8.1, "water_ice_ppm": 81000,
+        "psr_status": "Record Cold Spot (26K)", "subsurface_hydration_level": "Extreme",
+        "surface_temp_kelvin": 26, "frost_index": 98, "spectrometer_band": 187,
+        "description": "LRO Diviner verified lowest temperature recorded in solar system (26 Kelvin, -247°C)."
+    },
+    {
+        "id": "pearson", "name": "Peary Crater", "lat": 88.6, "lon": 30.1, "height": 69000,
+        "diameter_km": 73, "depth_km": 2.7, "region": "North Pole Ridge Rim",
+        "floor_inclination_deg": 2.9, "wall_slope_deg": 21.0, "orbit_inclination_deg": 89.8,
+        "solar_incidence_deg": 88.2, "solar_azimuth_deg": 204.0,
+        "water_absorption_depth_pct": 24.2, "water_ice_concentration_wt_pct": 7.3, "water_ice_ppm": 73000,
+        "psr_status": "Permanently Shadowed (PSR)", "subsurface_hydration_level": "Extreme",
+        "surface_temp_kelvin": 42, "frost_index": 92, "spectrometer_band": 187,
+        "description": "North polar impact basin with permanent shadow on floor and illuminated rim sections."
+    },
+    {
+        "id": "byrd", "name": "Byrd Crater", "lat": 85.3, "lon": 9.8, "height": 74000,
+        "diameter_km": 94, "depth_km": 2.9, "region": "North Polar Highlands",
+        "floor_inclination_deg": 3.5, "wall_slope_deg": 20.2, "orbit_inclination_deg": 89.0,
+        "solar_incidence_deg": 85.0, "solar_azimuth_deg": 185.0,
+        "water_absorption_depth_pct": 21.4, "water_ice_concentration_wt_pct": 6.0, "water_ice_ppm": 60000,
+        "psr_status": "Cold Trap Basin", "subsurface_hydration_level": "High",
+        "surface_temp_kelvin": 52, "frost_index": 86, "spectrometer_band": 187,
+        "description": "Sub-polar northern depression retaining volatile concentrations."
+    },
+    {
+        "id": "plaskett", "name": "Plaskett Crater", "lat": 82.1, "lon": 176.9, "height": 79000,
+        "diameter_km": 109, "depth_km": 4.1, "region": "North Polar Farside",
+        "floor_inclination_deg": 4.0, "wall_slope_deg": 23.0, "orbit_inclination_deg": 88.2,
+        "solar_incidence_deg": 82.0, "solar_azimuth_deg": 178.0,
+        "water_absorption_depth_pct": 16.5, "water_ice_concentration_wt_pct": 4.2, "water_ice_ppm": 42000,
+        "psr_status": "Partial Cold Trap", "subsurface_hydration_level": "High",
+        "surface_temp_kelvin": 75, "frost_index": 76, "spectrometer_band": 187,
+        "description": "Massive farside northern crater with prominent central peak structure."
+    },
+
+    # ── Historic Spacecraft Touchdown Sites ──
+    {
+        "id": "shiv_shakti", "name": "Chandrayaan-3 - Shiv Shakti Point", "lat": -69.37, "lon": 32.35, "height": 72000,
+        "diameter_km": 4, "depth_km": 0.4, "region": "South Polar Highland Corridor",
+        "floor_inclination_deg": 3.8, "wall_slope_deg": 8.0, "orbit_inclination_deg": 89.8,
+        "solar_incidence_deg": 71.5, "solar_azimuth_deg": 168.0,
+        "water_absorption_depth_pct": 12.8, "water_ice_concentration_wt_pct": 3.4, "water_ice_ppm": 34000,
+        "psr_status": "Sub-polar Volatiles", "subsurface_hydration_level": "High",
+        "surface_temp_kelvin": 120, "frost_index": 62, "spectrometer_band": 187,
+        "description": "Historic August 23, 2023 soft landing site of ISRO Chandrayaan-3 Vikram lander and Pragyan rover."
+    },
+    {
+        "id": "apollo11", "name": "Apollo 11 - Statio Tranquillitatis", "lat": 0.67, "lon": 23.47, "height": 85000,
+        "diameter_km": 10, "depth_km": 0.8, "region": "Mare Tranquillitatis",
+        "floor_inclination_deg": 1.2, "wall_slope_deg": 6.5, "orbit_inclination_deg": 28.5,
+        "solar_incidence_deg": 41.0, "solar_azimuth_deg": 90.0,
+        "water_absorption_depth_pct": 1.5, "water_ice_concentration_wt_pct": 0.25, "water_ice_ppm": 2500,
+        "psr_status": "Sunlit Basalt Plain", "subsurface_hydration_level": "Negligible",
+        "surface_temp_kelvin": 385, "frost_index": 2, "spectrometer_band": 187,
+        "description": "First human lunar landing on July 20, 1969. Smooth titanium-rich basaltic mare regolith."
+    },
+    {
+        "id": "apollo12", "name": "Apollo 12 - Oceanus Procellarum", "lat": -3.01, "lon": -23.42, "height": 86000,
+        "diameter_km": 8, "depth_km": 0.7, "region": "Oceanus Procellarum",
+        "floor_inclination_deg": 1.4, "wall_slope_deg": 7.0, "orbit_inclination_deg": 28.5,
+        "solar_incidence_deg": 42.0, "solar_azimuth_deg": 92.0,
+        "water_absorption_depth_pct": 1.8, "water_ice_concentration_wt_pct": 0.3, "water_ice_ppm": 3000,
+        "psr_status": "Ocean of Storms", "subsurface_hydration_level": "Negligible",
+        "surface_temp_kelvin": 380, "frost_index": 2, "spectrometer_band": 187,
+        "description": "Pinpoint landing site next to Surveyor 3 robotic spacecraft on November 19, 1969."
+    },
+    {
+        "id": "apollo14", "name": "Apollo 14 - Fra Mauro Highlands", "lat": -3.65, "lon": -17.47, "height": 88000,
+        "diameter_km": 95, "depth_km": 1.8, "region": "Fra Mauro Formation",
+        "floor_inclination_deg": 3.2, "wall_slope_deg": 14.5, "orbit_inclination_deg": 28.5,
+        "solar_incidence_deg": 43.5, "solar_azimuth_deg": 94.0,
+        "water_absorption_depth_pct": 2.4, "water_ice_concentration_wt_pct": 0.45, "water_ice_ppm": 4500,
+        "psr_status": "Imbrium Ejecta Blanket", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 375, "frost_index": 4, "spectrometer_band": 187,
+        "description": "Exploration of the ancient Imbrium impact basin ejecta blanket near Cone Crater."
+    },
+    {
+        "id": "apollo15", "name": "Apollo 15 - Hadley Rille & Apennines", "lat": 26.13, "lon": 3.63, "height": 92000,
+        "diameter_km": 20, "depth_km": 1.2, "region": "Montes Apenninus",
+        "floor_inclination_deg": 4.1, "wall_slope_deg": 22.0, "orbit_inclination_deg": 30.0,
+        "solar_incidence_deg": 45.0, "solar_azimuth_deg": 98.0,
+        "water_absorption_depth_pct": 2.9, "water_ice_concentration_wt_pct": 0.6, "water_ice_ppm": 6000,
+        "psr_status": "Lava Tube Sinuous Canyon", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 365, "frost_index": 6, "spectrometer_band": 187,
+        "description": "First lunar rover exploration along the rim of the 300m deep sinuous lava rille."
+    },
+    {
+        "id": "apollo17", "name": "Apollo 17 - Taurus-Littrow Valley", "lat": 20.19, "lon": 30.77, "height": 90000,
+        "diameter_km": 30, "depth_km": 2.2, "region": "Mare Serenitatis Border",
+        "floor_inclination_deg": 3.5, "wall_slope_deg": 24.5, "orbit_inclination_deg": 31.0,
+        "solar_incidence_deg": 44.0, "solar_azimuth_deg": 95.0,
+        "water_absorption_depth_pct": 3.1, "water_ice_concentration_wt_pct": 0.65, "water_ice_ppm": 6500,
+        "psr_status": "Pyroclastic Orange Soil", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 370, "frost_index": 5, "spectrometer_band": 187,
+        "description": "Discovered volcanic orange glass beads containing indigenous trapped water molecules."
+    },
+    {
+        "id": "change4", "name": "Chang'e 4 - Von Kármán Crater (Farside)", "lat": -45.46, "lon": 177.59, "height": 94000,
+        "diameter_km": 180, "depth_km": 3.0, "region": "South Pole-Aitken Basin (Farside)",
+        "floor_inclination_deg": 2.2, "wall_slope_deg": 18.0, "orbit_inclination_deg": 45.0,
+        "solar_incidence_deg": 55.0, "solar_azimuth_deg": 120.0,
+        "water_absorption_depth_pct": 5.2, "water_ice_concentration_wt_pct": 1.2, "water_ice_ppm": 12000,
+        "psr_status": "Farside Mantle Exposure", "subsurface_hydration_level": "Moderate",
+        "surface_temp_kelvin": 280, "frost_index": 22, "spectrometer_band": 187,
+        "description": "First ever soft landing on the farside of the Moon inside the colossal South Pole-Aitken basin."
+    },
+    {
+        "id": "change5", "name": "Chang'e 5 - Mons Rümker", "lat": 43.06, "lon": -51.92, "height": 82000,
+        "diameter_km": 70, "depth_km": 1.1, "region": "Northern Oceanus Procellarum",
+        "floor_inclination_deg": 1.8, "wall_slope_deg": 9.5, "orbit_inclination_deg": 45.0,
+        "solar_incidence_deg": 52.0, "solar_azimuth_deg": 110.0,
+        "water_absorption_depth_pct": 2.6, "water_ice_concentration_wt_pct": 0.5, "water_ice_ppm": 5000,
+        "psr_status": "Young Basaltic Volcanic Dome", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 330, "frost_index": 8, "spectrometer_band": 187,
+        "description": "Youngest volcanic mare basalts dated at 2.0 billion years with lunar sample return."
+    },
+
+    # ── Major Farside & Nearside Impact Giants ──
+    {
+        "id": "schrodinger", "name": "Schrödinger Basin", "lat": -75.0, "lon": 132.4, "height": 89000,
+        "diameter_km": 316, "depth_km": 4.5, "region": "South Pole-Aitken Outer Rim",
+        "floor_inclination_deg": 3.1, "wall_slope_deg": 22.0, "orbit_inclination_deg": 88.0,
+        "solar_incidence_deg": 74.5, "solar_azimuth_deg": 170.0,
+        "water_absorption_depth_pct": 11.4, "water_ice_concentration_wt_pct": 2.9, "water_ice_ppm": 29000,
+        "psr_status": "Peak-Ring Cold Traps", "subsurface_hydration_level": "High",
+        "surface_temp_kelvin": 115, "frost_index": 72, "spectrometer_band": 187,
+        "description": "Second youngest impact basin on the Moon with a colossal inner peak-ring and pyroclastic vents."
+    },
+    {
+        "id": "korolev", "name": "Korolev Basin", "lat": -4.4, "lon": -157.4, "height": 98000,
+        "diameter_km": 437, "depth_km": 4.2, "region": "Equatorial Lunar Farside",
+        "floor_inclination_deg": 2.8, "wall_slope_deg": 20.0, "orbit_inclination_deg": 25.0,
+        "solar_incidence_deg": 41.5, "solar_azimuth_deg": 90.0,
+        "water_absorption_depth_pct": 2.2, "water_ice_concentration_wt_pct": 0.4, "water_ice_ppm": 4000,
+        "psr_status": "Gigantic Farside Basin", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 380, "frost_index": 3, "spectrometer_band": 187,
+        "description": "Colossal pre-Nectarian multi-ring impact basin covering 437km of the lunar farside."
+    },
+    {
+        "id": "tsiolkovskiy", "name": "Tsiolkovskiy Crater", "lat": -20.4, "lon": 129.1, "height": 92000,
+        "diameter_km": 180, "depth_km": 4.0, "region": "Southern Lunar Farside",
+        "floor_inclination_deg": 2.5, "wall_slope_deg": 26.0, "orbit_inclination_deg": 35.0,
+        "solar_incidence_deg": 48.0, "solar_azimuth_deg": 105.0,
+        "water_absorption_depth_pct": 3.2, "water_ice_concentration_wt_pct": 0.65, "water_ice_ppm": 6500,
+        "psr_status": "Dark Farside Mare Floor", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 360, "frost_index": 7, "spectrometer_band": 187,
+        "description": "The jewel of the lunar farside: an ink-black mare lava lake cradled by towering white anorthosite walls."
+    },
+    {
+        "id": "eratosthenes", "name": "Eratosthenes Crater", "lat": 14.5, "lon": -11.3, "height": 84000,
+        "diameter_km": 58, "depth_km": 3.6, "region": "Mare Imbrium Southern Border",
+        "floor_inclination_deg": 5.4, "wall_slope_deg": 28.0, "orbit_inclination_deg": 28.0,
+        "solar_incidence_deg": 43.0, "solar_azimuth_deg": 91.0,
+        "water_absorption_depth_pct": 2.0, "water_ice_concentration_wt_pct": 0.35, "water_ice_ppm": 3500,
+        "psr_status": "Crisp Terraced Impact", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 375, "frost_index": 4, "spectrometer_band": 187,
+        "description": "Type specimen for the Eratosthenian stratigraphic epoch with well-preserved central peaks."
+    },
+    {
+        "id": "posidonius", "name": "Posidonius Crater", "lat": 31.8, "lon": 29.9, "height": 88000,
+        "diameter_km": 95, "depth_km": 2.3, "region": "Mare Serenitatis Border",
+        "floor_inclination_deg": 2.1, "wall_slope_deg": 15.0, "orbit_inclination_deg": 42.0,
+        "solar_incidence_deg": 47.0, "solar_azimuth_deg": 96.0,
+        "water_absorption_depth_pct": 3.4, "water_ice_concentration_wt_pct": 0.7, "water_ice_ppm": 7000,
+        "psr_status": "Floor-Fractured Rilles", "subsurface_hydration_level": "Low",
+        "surface_temp_kelvin": 350, "frost_index": 8, "spectrometer_band": 187,
+        "description": "Spectacular floor-fractured plain featuring a complete inner crater wall and curving rilles."
+    },
+    {
+        "id": "bailly", "name": "Bailly Crater", "lat": -66.8, "lon": -69.4, "height": 118000,
+        "diameter_km": 303, "depth_km": 4.3, "region": "Southwestern Nearside Limb",
+        "floor_inclination_deg": 3.4, "wall_slope_deg": 18.0, "orbit_inclination_deg": 82.0,
+        "solar_incidence_deg": 68.0, "solar_azimuth_deg": 155.0,
+        "water_absorption_depth_pct": 8.9, "water_ice_concentration_wt_pct": 2.1, "water_ice_ppm": 21000,
+        "psr_status": "Largest Nearside Crater", "subsurface_hydration_level": "Moderate",
+        "surface_temp_kelvin": 140, "frost_index": 45, "spectrometer_band": 187,
+        "description": "The largest crater on the visible face of the Moon, forming a vast mountain-walled field."
+    },
+    {
+        "id": "demonax", "name": "Demonax Crater", "lat": -78.1, "lon": 59.4, "height": 86000,
+        "diameter_km": 128, "depth_km": 4.1, "region": "South Polar Highlands",
+        "floor_inclination_deg": 4.2, "wall_slope_deg": 23.5, "orbit_inclination_deg": 89.0,
+        "solar_incidence_deg": 77.5, "solar_azimuth_deg": 172.0,
+        "water_absorption_depth_pct": 14.8, "water_ice_concentration_wt_pct": 3.8, "water_ice_ppm": 38000,
+        "psr_status": "Deep Polar Cold Traps", "subsurface_hydration_level": "High",
+        "surface_temp_kelvin": 95, "frost_index": 79, "spectrometer_band": 187,
+        "description": "Severely degraded ancient impact crater with multiple interior craters harboring cryogenic traps."
+    }
+]
+
+
+def _generate_spectral_curve(absorption_depth: float = 0.14) -> List[SpectralPoint]:
+    """Generate physically calibrated 187-band IIRS reflectance curve with 3.0 µm absorption feature."""
+    points = []
+    # 0.8 µm to 5.0 µm in 187 bands
+    for i in range(187):
+        wl = 0.8 + (4.2 / 186) * i
+        # Continuum baseline
+        r = 0.12 + 0.08 * math.log(max(wl, 0.5))
+
+        # 3.0 µm hydroxyl / water-ice absorption trough
+        r -= absorption_depth * math.exp(-((wl - 3.0) ** 2) / 0.04)
+
+        # 2.73 µm secondary feature
+        r -= (absorption_depth * 0.42) * math.exp(-((wl - 2.73) ** 2) / 0.008)
+
+        # Thermal emission rise beyond 3.5 µm
+        if wl > 3.5:
+            r += 0.04 * ((wl - 3.5) ** 1.5)
+
+        points.append(SpectralPoint(wavelength=round(wl, 4), reflectance=round(max(0.02, min(0.65, r)), 4)))
+    return points
+
+
+def _resolve_pair_id(pair_id: str) -> str:
+    from api.pairs import require_pair_id
+
+    return require_pair_id(pair_id)
+
+
+def _catalog_crater(pair_id: str) -> Optional[Dict[str, Any]]:
+    """The catalog crater a resolved pair ID belongs to, if any."""
+    return next((c for c in CRATER_CATALOG if c["id"] == pair_id), None)
+
+
+def _load_real_keypoints(pair_id: str) -> List[KeypointMatch]:
+    """Keypoint matches measured by the registration engine for this pair."""
+    from api.services.pair_generator import load_pair_record
+
+    record = load_pair_record(_resolve_pair_id(pair_id))
+    return [KeypointMatch(**{k: kp[k] for k in KeypointMatch.model_fields}) for kp in record.get("keypoints", [])]
+
+
+# ── Endpoints ──
+
+@router.get("/slz/{scene_id}", response_model=SLZDiagnostic)
+def get_slz_diagnostics(scene_id: PairId):
+    """Safe Landing Zone figures for a target, with their provenance in ``source``."""
+    resolved = _resolve_pair_id(scene_id)
+
+    processed_gt = pair_generator.PROCESSED_DIR / resolved / "ground_truth.json"
+    if processed_gt.exists():
+        try:
+            with open(processed_gt, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data.get("slz"), dict):
+                slz = dict(data["slz"])
+                slz.setdefault("source", slz.pop("method", "image_gradient_heuristic"))
+                return SLZDiagnostic(**{k: v for k, v in slz.items() if k in SLZDiagnostic.model_fields})
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
+            logger.error("Failed to load SLZ diagnostics for %s: %s", resolved, e)
+
+    if resolved in SLZ_DATABASE:
+        return SLZDiagnostic(**SLZ_DATABASE[resolved], source="curated_reference")
+
+    crater = _catalog_crater(resolved)
+    if crater is None:
+        raise HTTPException(status_code=404, detail=f"No landing-zone data for '{scene_id}'")
+
+    slope = crater["floor_inclination_deg"]
+    slope_pass = round(max(0.35, min(0.99, 1.0 - (slope / 18.0))), 3)
+    boulder_clear = round(max(1.2, 5.0 - (slope * 0.25)), 1)
+    boulder_pass = round(max(0.40, min(0.99, 1.0 - (slope / 22.0))), 3)
+    score = round(((slope_pass * 0.6) + (boulder_pass * 0.4)) * 100, 1)
+    verdict = "GO" if score >= 80 else ("MARGINAL" if score >= 55 else "NO-GO")
+
+    return SLZDiagnostic(
+        slope_deg=slope,
+        slope_threshold_deg=10.0,
+        slope_pass_rate=slope_pass,
+        boulder_clearance_m=boulder_clear,
+        boulder_threshold_m=2.0,
+        boulder_pass_rate=boulder_pass,
+        overall_safety_score=score,
+        go_no_go=verdict,
+        terrain_roughness_cm=round(10.0 + slope * 2.1, 1),
+        crater_density_km2=round(max(1.0, 5.5 - slope * 0.15), 1),
+        optimal_landing_site={
+            "lat": crater["lat"],
+            "lon": crater["lon"],
+            # No elevation model is loaded, so no elevation is reported.
+            "elevation_m": None,
+            "hazard_probability": round(1.0 - (score / 100.0), 3),
+        },
+        source="catalog_slope_heuristic",
+    )
+
+
+@router.get("/spectral/{scene_id}", response_model=SpectralData)
+def get_spectral_data(scene_id: PairId):
+    """Modelled 3 µm OH/H2O absorption profile for a catalog target.
+
+    The curve is generated from the catalog's absorption depth
+    (``source: modelled_from_catalog``); it is not extracted from IIRS data.
+    """
+    resolved = _resolve_pair_id(scene_id)
+    crater = _catalog_crater(resolved)
+    if crater is None:
+        raise HTTPException(status_code=404, detail=f"No spectral model for '{scene_id}'")
+    depth = crater["water_absorption_depth_pct"] / 100.0
+    return SpectralData(
+        pair_id=resolved,
+        sensor="IIRS",
+        band=crater.get("spectrometer_band", 187),
+        probe_coord=[crater["lon"], crater["lat"]],
+        data=_generate_spectral_curve(depth),
+        absorption_trough_wavelength=3.0,
+        absorption_depth=depth,
+    )
+
+
+@router.get("/keypoints/{pair_id}", response_model=List[KeypointMatch])
+def get_keypoints(pair_id: PairId):
+    """A sample (at most 300) of the matches measured by the pair's latest run.
+
+    Up to 30% of the sample are outliers. The totals are ``candidate_count``
+    and ``inlier_count`` in ``/api/science/telemetry/{pair_id}``.
+    """
+    return _load_real_keypoints(pair_id)
+
+
+@router.get("/craters/", response_model=List[CraterDetail])
+async def list_craters(q: Optional[str] = None):
+    """The crater catalog, optionally filtered by name, region or ID (empty list when nothing matches)."""
+    if q and q.strip():
+        term = q.strip().lower()
+        return [
+            CraterDetail(**c)
+            for c in CRATER_CATALOG
+            if term in c["name"].lower() or term in c["region"].lower() or term in c["id"]
+        ]
+    return [CraterDetail(**c) for c in CRATER_CATALOG]
+
+
+@router.get("/craters/{crater_id}", response_model=CraterDetail)
+async def get_crater(crater_id: PairId):
+    """One catalog crater by ID (UI suffixes like "-site" are accepted)."""
+    from api.pairs import resolve_pair_id
+
+    crater = _catalog_crater(resolve_pair_id(crater_id) or "")
+    if crater is None:
+        raise HTTPException(status_code=404, detail=f"Crater '{crater_id}' is not in the catalog")
+    return CraterDetail(**crater)
+
+
+@router.get("/telemetry/{pair_id}", response_model=TelemetryDiagnostic)
+def get_telemetry_diagnostics(pair_id: PairId):
+    """Registration telemetry measured on the pair's images."""
+    from api.services.pair_generator import load_pair_record
+
+    resolved = _resolve_pair_id(pair_id)
+    record = load_pair_record(resolved)
+    trans = record.get("transformation") or {}
+    from api.pairs import pair_gsd_m, pair_metadata
+
+    pair = pair_metadata(resolved) or {}
+    src_meta = pair.get("src") or {}
+    gsd_m = pair_gsd_m(pair)
+    dx_px = trans.get("translation_dx_px")
+    dy_px = trans.get("translation_dy_px")
+
+    return TelemetryDiagnostic(
+        pair_id=resolved,
+        rmse_px=record.get("rmse_px"),
+        rmse_kind=record.get("rmse_kind"),
+        ssim=record.get("ssim"),
+        ncc=record.get("ncc_after_warp"),
+        inlier_ratio=record.get("inlier_ratio") or 0.0,
+        inlier_count=record.get("inlier_count") or 0,
+        candidate_count=record.get("candidate_count") or 0,
+        spatial_coverage=record.get("spatial_coverage") or 0.0,
+        grid_density_std=record.get("grid_density_std"),
+        solar_incidence_deg=src_meta.get("solar_incidence_deg"),
+        solar_azimuth_deg=src_meta.get("solar_azimuth_deg"),
+        matcher_winner=record.get("matcher_winner"),
+        runtime_s=record.get("runtime_s") or 0.0,
+        utc=record.get("utc") or record.get("generated_utc") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        homography_matrix=trans.get("homography_matrix"),
+        translation_dx_px=dx_px,
+        translation_dy_px=dy_px,
+        translation_dx_m=round(dx_px * gsd_m, 2) if dx_px is not None and gsd_m else None,
+        translation_dy_m=round(dy_px * gsd_m, 2) if dy_px is not None and gsd_m else None,
+        rotation_deg=trans.get("rotation_deg"),
+        scale_factor=trans.get("scale_factor"),
+        truth=record.get("truth"),
+        matcher_benchmarks=record.get("matcher_benchmarks"),
+    )

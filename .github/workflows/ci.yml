@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend (ruff + pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-torch.txt
+            requirements.txt
+            requirements-dev.txt
+
+      - name: System libraries for OpenCV
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+
+      - name: Install dependencies (CPU-only torch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-torch.txt --index-url https://download.pytorch.org/whl/cpu
+          grep -v -E '^(torch|torchvision)([>=<~]|$)' requirements.txt > /tmp/reqs-no-torch.txt
+          pip install -r /tmp/reqs-no-torch.txt -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Tests
+        run: pytest -q --timeout=300
+
+  frontend:
+    name: Dashboard (lint + typecheck + build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sih-dashboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sih-dashboard/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  security:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python (pip-audit)
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip-audit -r requirements.txt --progress-spinner off
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Dashboard (npm audit, all dependencies)
+        working-directory: sih-dashboard
+        run: npm audit --audit-level=moderate
+
+  docker:
+    name: Docker image (build + smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: voyage:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        run: |
+          docker run -d --name voyage -p 8000:8000 voyage:ci
+          for i in $(seq 1 60); do
+            curl -fsS http://localhost:8000/api/ready && break
+            sleep 2
+          done
+          curl -fsS http://localhost:8000/api/ready | grep -q '"ready"'
+          curl -fsS http://localhost:8000/ | grep -qi '<div id="root">'
+          curl -fsS -X POST http://localhost:8000/api/pipeline/run \
+            -H 'content-type: application/json' \
+            -d '{"pair_id":"tycho","matcher":"sift"}' | tee /tmp/run.json
+          grep -q '"status":"completed"' /tmp/run.json
+
+      - name: Container logs
+        if: always()
+        run: docker logs voyage || true

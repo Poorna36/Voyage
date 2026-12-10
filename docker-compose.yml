@@ -1,0 +1,23 @@
+# Local production-like run:  docker compose up --build
+# Dashboard + API on http://localhost:8000
+services:
+  voyage:
+    build: .
+    image: voyage:local
+    ports:
+      - "8000:8000"
+    environment:
+      # Needed to save matcher parameters from the Engine panel.
+      VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      VOYAGE_MAX_UPLOAD_MB: ${VOYAGE_MAX_UPLOAD_MB:-4096}
+    volumes:
+      # Generated pairs and uploads survive container restarts.
+      - voyage-processed:/app/data/processed
+      # Pipeline run history.
+      - voyage-runs:/app/data/runs
+    restart: unless-stopped
+
+volumes:
+  voyage-processed:
+  voyage-runs:

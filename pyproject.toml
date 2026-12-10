@@ -1,0 +1,32 @@
+[project]
+name = "voyage"
+version = "0.2.0"
+description = "Cross-sensor lunar image correspondence and registration (Chandrayaan-2 / LRO)"
+requires-python = ">=3.10"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+# scripts/ contains runnable tools whose names start with test_; they are
+# not unit tests and need real data, so collection is limited to these dirs.
+testpaths = ["tests", "quantum"]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+    "ignore::DeprecationWarning:starlette.*",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["yolo", "sih-dashboard", "scratch"]
+
+[tool.ruff.lint]
+# Correctness rules only for now; style is not enforced on existing code.
+select = ["E9", "F63", "F7", "F82", "F401", "F811", "F841", "B006", "B008"]
+# B008: FastAPI declares parameters with File()/Query() defaults by design.
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["F401", "F841"]
+"quantum/*" = ["F401", "F841"]
+"scripts/*" = ["F401", "F841"]
+"quantum/diagnostics/*" = ["B006"]
