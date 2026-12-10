@@ -10,7 +10,7 @@
 # ==============================================================================
 
 # ── Stage 1: dashboard ──
-FROM node:22-slim AS frontend
+FROM node:25-slim AS frontend
 WORKDIR /app/sih-dashboard
 COPY sih-dashboard/package.json sih-dashboard/package-lock.json ./
 RUN npm ci --no-audit --no-fund
