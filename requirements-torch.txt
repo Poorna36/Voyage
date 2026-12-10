@@ -1,0 +1,6 @@
+# CPU PyTorch, pinned. Installed from the PyTorch CPU index before
+# requirements.txt, by the Dockerfile and CI:
+#   pip install -r requirements-torch.txt --index-url https://download.pytorch.org/whl/cpu
+# Pinned so every image and CI run uses the versions the tests passed with.
+torch==2.15.0
+torchvision==0.29.2

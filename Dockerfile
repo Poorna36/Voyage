@@ -25,11 +25,17 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential git \
     && rm -rf /var/lib/apt/lists/*
 RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH" PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
-# CPU-only torch first, so pip never pulls the multi-GB CUDA wheels.
-RUN pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# Downloads retry with a long timeout (torch is ~200 MB and slow links used
+# to fail the build), and land in a BuildKit cache so a rebuild resumes.
+ENV PATH="/opt/venv/bin:$PATH" PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10
+# CPU-only torch first (pinned), so pip never pulls the multi-GB CUDA wheels.
+COPY requirements-torch.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install -r requirements-torch.txt --index-url https://download.pytorch.org/whl/cpu
 COPY requirements.txt ./
-RUN grep -v -E '^(torch|torchvision)([>=<~]|$)' requirements.txt > /tmp/reqs.txt \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    grep -v -E '^(torch|torchvision)([>=<~]|$)' requirements.txt > /tmp/reqs.txt \
     && pip install -r /tmp/reqs.txt \
     # Server image: swap the GUI OpenCV build (pulled in by ultralytics, needs
     # X11 libs) for the headless one with the same version.
