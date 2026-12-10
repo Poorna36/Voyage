@@ -159,6 +159,15 @@ export const WebGlMoonViewer: React.FC<WebGlMoonViewerProps> = ({
     onInspectIn2DRef.current = onInspectIn2D;
   }, [onInspectIn2D]);
 
+  // The scene is built once; its handlers read the latest crater list from
+  // this ref, and the pins are redrawn when the list changes.
+  const cratersRef = useRef(craters);
+  const renderCraterDotsRef = useRef<((items: CraterDetail[]) => void) | null>(null);
+  useEffect(() => {
+    cratersRef.current = craters;
+    if (craters.length > 0) renderCraterDotsRef.current?.(craters);
+  }, [craters]);
+
   // References for Three.js state
   const sceneRef = useRef<THREE.Scene | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -606,8 +615,9 @@ export const WebGlMoonViewer: React.FC<WebGlMoonViewerProps> = ({
       });
     };
 
-    if (craters && craters.length > 0) {
-      renderCraterDots(craters);
+    renderCraterDotsRef.current = renderCraterDots;
+    if (cratersRef.current.length > 0) {
+      renderCraterDots(cratersRef.current);
     } else {
       getCraterCatalog().then((list) => {
         if (list && list.length > 0) {
@@ -844,7 +854,7 @@ export const WebGlMoonViewer: React.FC<WebGlMoonViewerProps> = ({
         }
 
         // 2. Proximity raycast on moon mesh
-        if (!hitCrater && craters && craters.length > 0) {
+        if (!hitCrater && cratersRef.current.length > 0) {
           const intersects = raycaster.intersectObject(moonMeshRef.current);
           if (intersects.length > 0) {
             const pt = intersects[0].point.clone();
@@ -855,7 +865,7 @@ export const WebGlMoonViewer: React.FC<WebGlMoonViewerProps> = ({
 
             let nearest = null;
             let minDist = 7.5;
-            for (const c of craters) {
+            for (const c of cratersRef.current) {
               const d = Math.hypot(c.lat - lat, c.lon - lon);
               if (d < minDist) {
                 minDist = d;
@@ -907,7 +917,7 @@ export const WebGlMoonViewer: React.FC<WebGlMoonViewerProps> = ({
 
         // 2. Click on general lunar surface: select nearest catalog crater if clicked within range
         const intersects = raycaster.intersectObject(moonMesh);
-        if (intersects.length > 0 && craters && craters.length > 0) {
+        if (intersects.length > 0 && cratersRef.current.length > 0) {
           const pt = intersects[0].point.clone();
           moonMesh.worldToLocal(pt);
           const r = pt.length();
@@ -916,7 +926,7 @@ export const WebGlMoonViewer: React.FC<WebGlMoonViewerProps> = ({
 
           let nearest = null;
           let minDist = 12.0;
-          for (const c of craters) {
+          for (const c of cratersRef.current) {
             const d = Math.hypot(c.lat - lat, c.lon - lon);
             if (d < minDist) {
               minDist = d;

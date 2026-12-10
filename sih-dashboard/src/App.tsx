@@ -160,7 +160,9 @@ export function App() {
   const [liveSlz, setLiveSlz] = useState<SLZDiagnostic | null>(null);
   const [liveSpectral, setLiveSpectral] = useState<SpectralData | null>(null);
   const [liveTelemetry, setLiveTelemetry] = useState<TelemetryData | null>(null);
-  const [isLoadingScience, setIsLoadingScience] = useState<boolean>(false);
+  // Scene whose science data has finished loading; loading is derived from it.
+  const [scienceLoadedFor, setScienceLoadedFor] = useState<string | null>(null);
+  const isLoadingScience = isBackendOnline && scienceLoadedFor !== selectedScene.id;
 
   // Pair sensor metadata for dynamic labels in KeypointViewer
   const [pairSensorInfo, setPairSensorInfo] = useState<{
@@ -219,16 +221,11 @@ export function App() {
   }, [selectedScene.id, backendPairs, isBackendOnline]);
 
   useEffect(() => {
-    if (!isBackendOnline) {
-      setLiveSlz(null);
-      setLiveSpectral(null);
-      setLiveTelemetry(null);
-      setIsLoadingScience(false);
-      return;
-    }
+    // Offline: nothing to fetch; the live values are ignored below.
+    if (!isBackendOnline) return;
 
     let isMounted = true;
-    setIsLoadingScience(true);
+    const sceneId = selectedScene.id;
 
     Promise.all([
       getSlzData(selectedScene.id),
@@ -305,11 +302,11 @@ export function App() {
           });
         }
 
-        setIsLoadingScience(false);
+        setScienceLoadedFor(sceneId);
       })
       .catch((err) => {
         console.warn('Failed to fetch authentic lunar science telemetry:', err);
-        if (isMounted) setIsLoadingScience(false);
+        if (isMounted) setScienceLoadedFor(sceneId);
       });
 
     return () => {
@@ -318,7 +315,8 @@ export function App() {
   }, [selectedScene.id, isBackendOnline]);
 
   const activeTelemetry = useMemo(() => {
-    const base = liveTelemetry || { ...EMPTY_TELEMETRY, pairId: selectedScene.id };
+    const live = isBackendOnline ? liveTelemetry : null;
+    const base = live || { ...EMPTY_TELEMETRY, pairId: selectedScene.id };
     if (lastPipelineResult && (lastPipelineResult.pair_id === selectedScene.id || selectedScene.id.includes(lastPipelineResult.pair_id)) && lastPipelineResult.metrics) {
       const m = lastPipelineResult.metrics as Record<string, any>;
       return {
@@ -334,10 +332,10 @@ export function App() {
       };
     }
     return base;
-  }, [selectedScene.id, liveTelemetry, lastPipelineResult]);
+  }, [selectedScene.id, liveTelemetry, lastPipelineResult, isBackendOnline]);
 
-  const currentSlz = liveSlz || DEFAULT_SLZ;
-  const currentSpectral = liveSpectral || DEFAULT_SPECTRAL;
+  const currentSlz = (isBackendOnline && liveSlz) || DEFAULT_SLZ;
+  const currentSpectral = (isBackendOnline && liveSpectral) || DEFAULT_SPECTRAL;
 
   const [options, setOptions] = useState<PipelineOptions>({
     activeMatcher: 'sift',
@@ -371,12 +369,13 @@ export function App() {
     crater: { density_gate: 3.0, min_crater_diameter_px: 8, yolo_weights: null },
   });
 
-  // Adopt the server's current values whenever they are (re)loaded or saved.
-  useEffect(() => {
-    if (backendMatcherParams) {
-      setMatcherParams(backendMatcherParams.values);
-    }
-  }, [backendMatcherParams]);
+  // Adopt the server's current values whenever they are (re)loaded or saved
+  // (state adjusted during render, not in an effect).
+  const [adoptedParams, setAdoptedParams] = useState<typeof backendMatcherParams>(null);
+  if (backendMatcherParams !== adoptedParams) {
+    setAdoptedParams(backendMatcherParams);
+    if (backendMatcherParams) setMatcherParams(backendMatcherParams.values);
+  }
 
   const [runNotice, setRunNotice] = useState<string | null>(null);
 
@@ -593,6 +592,7 @@ export function App() {
                 gsdM={selectedScene.gsdM}
                 totalMatches={activeTelemetry.candidateCount}
                 totalInliers={activeTelemetry.inlierCount}
+                runId={lastPipelineResult?.run_id}
               />
             </div>
           )}

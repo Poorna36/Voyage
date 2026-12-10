@@ -40,6 +40,8 @@ interface KeypointViewerProps {
   /** Totals from the run's telemetry; the keypoint list is only a sample */
   totalMatches?: number;
   totalInliers?: number;
+  /** Latest pipeline run; a new run refetches the matches */
+  runId?: string;
 }
 
 export const KeypointViewer: React.FC<KeypointViewerProps> = ({
@@ -54,6 +56,7 @@ export const KeypointViewer: React.FC<KeypointViewerProps> = ({
   gsdM,
   totalMatches,
   totalInliers,
+  runId,
 }) => {
   // Resolve sensor labels: prefer explicit props, fall back to pair-id inference
   const inferred = inferSensorLabel(pairId);
@@ -61,18 +64,17 @@ export const KeypointViewer: React.FC<KeypointViewerProps> = ({
   const refLabel = refSensor ? refSensor : inferred.refLabel;
   const srcGsdLabel = srcGsdProp || inferred.srcGsd;
   const refGsdLabel = refGsdProp || inferred.refGsd;
-  const [keypointData, setKeypointData] = useState<KeypointMatch[]>(initialKeypoints || []);
+  const [fetchedKeypoints, setFetchedKeypoints] = useState<KeypointMatch[]>([]);
+  const hasInitial = !!initialKeypoints && initialKeypoints.length > 0;
+  const keypointData = initialKeypoints && initialKeypoints.length > 0 ? initialKeypoints : fetchedKeypoints;
 
+  // Fetch the measured matches for this pair, again after every new run.
   useEffect(() => {
-    if (initialKeypoints && initialKeypoints.length > 0) {
-      setKeypointData(initialKeypoints);
-      return;
-    }
-
+    if (hasInitial) return;
     let isMounted = true;
     getKeypointMatches(pairId).then((res) => {
-      if (isMounted && res && res.length > 0) {
-        setKeypointData(
+      if (isMounted && res) {
+        setFetchedKeypoints(
           res.map((m) => ({
             id: m.id,
             srcXy: m.src_xy,
@@ -90,7 +92,7 @@ export const KeypointViewer: React.FC<KeypointViewerProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [pairId, initialKeypoints]);
+  }, [pairId, runId, hasInitial]);
 
   const [sliderPos, setSliderPos] = useState<number>(50);
   const [lineFilter, setLineFilter] = useState<LineFilter>('both');
@@ -113,10 +115,16 @@ export const KeypointViewer: React.FC<KeypointViewerProps> = ({
   const [lineProgress, setLineProgress] = useState<number>(0);
   const animFrameRef = useRef<number | null>(null);
 
-  // Trigger slower, majestic separation and progressive laser line drawing
-  useEffect(() => {
+  // Restart the intro animation when the pair changes (during render, not in an effect).
+  const [animatedPair, setAnimatedPair] = useState(pairId);
+  if (animatedPair !== pairId) {
+    setAnimatedPair(pairId);
     setIsMerged(true);
     setLineProgress(0);
+  }
+
+  // Trigger slower, majestic separation and progressive laser line drawing
+  useEffect(() => {
 
     // Phase 1: Hold merged overlay for 850ms
     const timer1 = setTimeout(() => {

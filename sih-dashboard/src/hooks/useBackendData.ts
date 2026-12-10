@@ -62,9 +62,8 @@ export function useBackendData(): BackendData {
   const [lastPipelineResult, setLastPipelineResult] = useState<PipelineResult | null>(null);
   const mountedRef = useRef(true);
 
+  // Loads everything; isLoading starts true, and refreshData sets it again.
   const fetchAll = useCallback(async () => {
-    setIsLoading(true);
-
     const t0 = performance.now();
     const health = await checkHealth();
     const elapsed = Math.round(performance.now() - t0);
@@ -124,9 +123,15 @@ export function useBackendData(): BackendData {
     if (mountedRef.current) setIsLoading(false);
   }, []);
 
+  const refreshData = useCallback(() => {
+    setIsLoading(true);
+    void fetchAll();
+  }, [fetchAll]);
+
   useEffect(() => {
     mountedRef.current = true;
-    fetchAll();
+    // Initial load, scheduled so no state is set synchronously in the effect.
+    const initial = setTimeout(() => void fetchAll(), 0);
 
     // Re-check backend health every 15 seconds
     const interval = setInterval(async () => {
@@ -142,6 +147,7 @@ export function useBackendData(): BackendData {
 
     return () => {
       mountedRef.current = false;
+      clearTimeout(initial);
       clearInterval(interval);
     };
   }, [fetchAll]);
@@ -196,6 +202,6 @@ export function useBackendData(): BackendData {
     fetchSlzData,
     fetchSpectralData,
     fetchKeypointMatches,
-    refreshData: fetchAll,
+    refreshData,
   };
 }
