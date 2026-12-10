@@ -20,7 +20,7 @@ ENV VITE_API_BASE_URL=""
 RUN npm run build
 
 # ── Stage 2: Python dependencies ──
-FROM python:3.12-slim AS pydeps
+FROM python:3.13-slim AS pydeps
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential git \
     && rm -rf /var/lib/apt/lists/*
@@ -47,7 +47,7 @@ ENV TORCH_HOME=/opt/torch-cache
 RUN python -c "from lightglue import LightGlue, SuperPoint; SuperPoint(); LightGlue(features='superpoint')"
 
 # ── Stage 3: runtime ──
-FROM python:3.12-slim AS runtime
+FROM python:3.13-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 curl \
     && rm -rf /var/lib/apt/lists/* \
