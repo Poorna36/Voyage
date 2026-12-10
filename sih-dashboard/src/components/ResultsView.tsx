@@ -311,8 +311,8 @@ End
             semi_major_km: 2.5,
             semi_minor_km: 1.5,
             azimuth_deg: 45.0,
-            terrain_roughness_cm: slz.terrainRoughnessCm ?? 18.5,
-            crater_density_per_km2: slz.craterDensityKm2 ?? 3.4,
+            terrain_roughness_cm: slz.terrainRoughnessCm ?? null,
+            crater_density_per_km2: slz.craterDensityKm2 ?? null,
             slope_compliance_pass_rate: slz.slopePassRate,
             boulder_clearance_pass_rate: slz.boulderPassRate,
           },
@@ -369,8 +369,8 @@ End
         boulder_clearance_radius_m: slz.boulderClearanceM,
         boulder_threshold_m: slz.boulderThresholdM,
         boulder_pass_rate: slz.boulderPassRate,
-        terrain_roughness_cm: slz.terrainRoughnessCm ?? 18.5,
-        crater_density_per_km2: slz.craterDensityKm2 ?? 3.4,
+        terrain_roughness_cm: slz.terrainRoughnessCm ?? null,
+        crater_density_per_km2: slz.craterDensityKm2 ?? null,
         optimal_touchdown_site: {
           latitude: optLat,
           longitude: optLon,
@@ -430,8 +430,8 @@ Spectral profile       : ${spectralSource}
 Hazard Probability     : ${(hazardProb * 100).toFixed(1)}%
 Measured Slope         : ${slz.slopeDeg}° (Threshold: ${slz.slopeThresholdDeg}° | Pass: ${(slz.slopePassRate * 100).toFixed(1)}%)
 Boulder Clearance      : ${slz.boulderClearanceM} m (Threshold: ${slz.boulderThresholdM} m | Safe: ${(slz.boulderPassRate * 100).toFixed(1)}%)
-Terrain Roughness      : ${slz.terrainRoughnessCm ?? 18.5} cm
-Crater Density         : ${slz.craterDensityKm2 ?? 3.4} craters/km²
+Terrain Roughness      : ${slz.terrainRoughnessCm ?? 'unknown'} cm
+Crater Density         : ${slz.craterDensityKm2 ?? 'unknown'} craters/km²
 
 [3] IIRS HYPERSPECTRAL VOLATILE PROFILING
 --------------------------------------------------------------------------------
@@ -918,7 +918,7 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
             <div className="flex items-center justify-between text-xs">
               <span className="text-white/60 font-medium">Solar Illumination Invariance:</span>
               <span className="font-mono text-white text-xs font-semibold">
-                Sun Incidence {selectedScene.solarIncidenceDeg != null ? `${selectedScene.solarIncidenceDeg}°` : '—'} · Azimuth {selectedScene.solarAzimuthDeg ?? 178.5}°
+                Sun Incidence {selectedScene.solarIncidenceDeg != null ? `${selectedScene.solarIncidenceDeg}°` : '—'} · Azimuth {selectedScene.solarAzimuthDeg != null ? `${selectedScene.solarAzimuthDeg}°` : '—'}
               </span>
             </div>
             <div className="flex items-center justify-between text-xs">
@@ -999,13 +999,13 @@ Calibration Authority: Autonomous Lunar Mission Engineering Team
               <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5">
                 <span className="text-[10px] text-white/40 uppercase block">Surface Roughness</span>
                 <span className="text-xs font-bold text-white font-mono mt-0.5 block">
-                  {slz.terrainRoughnessCm ?? 18.5} cm
+                  {slz.terrainRoughnessCm != null ? `${slz.terrainRoughnessCm} cm` : '—'}
                 </span>
               </div>
               <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/5">
                 <span className="text-[10px] text-white/40 uppercase block">Crater Density</span>
                 <span className="text-xs font-bold text-white font-mono mt-0.5 block">
-                  {slz.craterDensityKm2 ?? 3.4} craters/km²
+                  {slz.craterDensityKm2 != null ? `${slz.craterDensityKm2} craters/km²` : '—'}
                 </span>
               </div>
             </div>

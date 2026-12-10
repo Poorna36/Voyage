@@ -36,7 +36,8 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
   const [zoomLevel, setZoomLevel] = useState<number>(2.0);
   const [activeMode, setActiveMode] = useState<'split' | 'checkerboard' | 'keypoints' | 'relief'>('split');
   const [sliderPos, setSliderPos] = useState<number>(50);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  // Request whose crop has arrived (or failed); loading is derived from it.
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [cropData, setCropData] = useState<CropDataResponse | null>(null);
 
   const [mousePixelX, setMousePixelX] = useState<number>(256);
@@ -53,9 +54,11 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
   const overviewSrcUrl = `${API_BASE}/api/datasets/${encodeURIComponent(pairId)}/image/src`;
 
   // Fetch crop when center coordinate or zoom level changes
+  const requestKey = `${pairId}|${normX}|${normY}|${zoomLevel}`;
+  const isLoading = loadedKey !== requestKey;
   useEffect(() => {
     let isMounted = true;
-    setIsLoading(true);
+    const key = `${pairId}|${normX}|${normY}|${zoomLevel}`;
 
     const fetchCrop = async () => {
       try {
@@ -66,7 +69,7 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
       } catch (err) {
         console.warn('[DeepZoom] Crop fetch failed:', err);
       } finally {
-        if (isMounted) setIsLoading(false);
+        if (isMounted) setLoadedKey(key);
       }
     };
 
@@ -206,6 +209,16 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
 
   const srcImg = cropData?.src_crop_base64 || ohrcFallback;
   const refImg = cropData?.ref_crop_base64 || lroFallback;
+  // Badge colour follows the backend's rating (it used to be green even for HAZARDOUS).
+  const rating = cropData?.local_slz.hazard_rating ?? '';
+  const hazardTone = rating.startsWith('HAZARD')
+    ? { badge: 'bg-rose-500/20 text-rose-300 border-rose-500/30', bar: 'bg-rose-400', icon: 'text-rose-400' }
+    : rating.startsWith('MODERATE')
+      ? { badge: 'bg-amber-500/20 text-amber-300 border-amber-500/30', bar: 'bg-amber-400', icon: 'text-amber-400' }
+      : rating
+        ? { badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30', bar: 'bg-emerald-400', icon: 'text-emerald-400' }
+        : { badge: 'bg-white/5 text-white/40 border-white/10', bar: 'bg-white/30', icon: 'text-white/30' };
+
   // Unknown pixel scale stays unknown (null) rather than defaulting to a sensor guess.
   const effectiveGsd = cropData?.effective_gsd_m ?? (gsdM ? gsdM / zoomLevel : null);
   const scaleCm = cropData?.scale_cm_per_px ?? (effectiveGsd !== null ? effectiveGsd * 100 : null);
@@ -394,19 +407,19 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
           <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-white/50">
               <span>Local Terrain Slope</span>
-              <ShieldCheck size={13} className="text-emerald-400" />
+              <ShieldCheck size={13} className={hazardTone.icon} />
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-base font-bold font-mono text-white">
-                {cropData?.local_slz.slope_deg ?? 4.2}°
+                {cropData ? `${cropData.local_slz.slope_deg}°` : '—'}
               </span>
-              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
-                {cropData?.local_slz.hazard_rating || 'SAFE TOUCHDOWN'}
+              <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-semibold border ${hazardTone.badge}`}>
+                {cropData?.local_slz.hazard_rating ?? '—'}
               </span>
             </div>
             <div className="w-full bg-white/10 rounded-full h-1.5 overflow-hidden">
               <div
-                className="bg-emerald-400 h-full rounded-full transition-all duration-300"
+                className={`${hazardTone.bar} h-full rounded-full transition-all duration-300`}
                 style={{ width: `${Math.min(100, (cropData?.local_slz.slope_pass_rate ?? 0) * 100)}%` }}
               />
             </div>
@@ -423,15 +436,15 @@ export const DeepZoomInspector: React.FC<DeepZoomInspectorProps> = ({
             </div>
             <div className="flex justify-between text-white/80">
               <span>Mean:</span>
-              <span className="font-bold text-white">{cropData?.dn_stats.mean ?? 118.4} DN</span>
+              <span className="font-bold text-white">{cropData?.dn_stats.mean ?? '—'} DN</span>
             </div>
             <div className="flex justify-between text-white/80">
               <span>Local Spread (σ):</span>
-              <span className="text-white">±{cropData?.dn_stats.std ?? 24.1} DN</span>
+              <span className="text-white">±{cropData?.dn_stats.std ?? '—'} DN</span>
             </div>
             <div className="flex justify-between text-white/80">
               <span>Dynamic Range:</span>
-              <span className="text-white">[{cropData?.dn_stats.min ?? 12}, {cropData?.dn_stats.max ?? 248}]</span>
+              <span className="text-white">{cropData ? `[${cropData.dn_stats.min}, ${cropData.dn_stats.max}]` : '—'}</span>
             </div>
           </div>
         </div>

@@ -29,11 +29,17 @@ export interface ProbedLocation {
 const VisualProgressBar: React.FC<{
   status: 'idle' | 'processing' | 'completed' | 'error';
 }> = ({ status }) => {
-  const [progress, setProgress] = useState(14);
+  const startFor = (s: typeof status) => (s === 'processing' ? 16 : s === 'completed' ? 100 : 0);
+  const [progress, setProgress] = useState(() => startFor(status));
+  // Reset when the status changes (during render, not in an effect).
+  const [progressFor, setProgressFor] = useState(status);
+  if (progressFor !== status) {
+    setProgressFor(status);
+    setProgress(startFor(status));
+  }
 
   useEffect(() => {
     if (status === 'processing') {
-      setProgress(16);
       const timer = setInterval(() => {
         setProgress((prev) => {
           if (prev >= 93) return prev;
@@ -43,10 +49,6 @@ const VisualProgressBar: React.FC<{
         });
       }, 350);
       return () => clearInterval(timer);
-    } else if (status === 'completed') {
-      setProgress(100);
-    } else {
-      setProgress(0);
     }
   }, [status]);
 
