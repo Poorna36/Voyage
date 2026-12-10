@@ -47,7 +47,7 @@ Requirements: Python 3.10+ (3.12 recommended) and Node 20.19+ or 22.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu   # CPU wheels
+pip install -r requirements-torch.txt --index-url https://download.pytorch.org/whl/cpu   # CPU wheels
 pip install -r requirements.txt -r requirements-dev.txt
 python -m api.server                    # http://localhost:8000
 
