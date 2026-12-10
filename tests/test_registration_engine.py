@@ -113,6 +113,24 @@ def test_crop_reports_measured_local_fit(isolated_processed):
     assert all(0.0 <= k["confidence"] <= 1.0 for k in kps)
 
 
+def test_telemetry_and_keypoints_describe_the_latest_run(isolated_processed):
+    """Regression: runs never wrote back, so the 2D view kept generation-time SIFT matches."""
+    from api.server import app
+
+    client = TestClient(app)
+    gen = client.get("/api/science/telemetry/tycho").json()
+    run = client.post("/api/pipeline/run", json={"pair_id": "tycho", "matcher": "lnift"}).json()["metrics"]
+    telemetry = client.get("/api/science/telemetry/tycho").json()
+    assert telemetry["candidate_count"] == run["candidate_count"]
+    assert telemetry["inlier_count"] == run["inlier_count"]
+    assert telemetry["homography_matrix"] == run["homography_matrix"]
+    assert run["candidate_count"] != gen["candidate_count"] or run["homography_matrix"] != gen["homography_matrix"]
+    kps = client.get("/api/science/keypoints/tycho").json()
+    assert len(kps) == min(run["candidate_count"], 300)
+    outliers = run["candidate_count"] - run["inlier_count"]
+    assert sum(not k["is_inlier"] for k in kps) == min(outliers, 90)
+
+
 def test_keypoint_sample_includes_outliers():
     """A top-confidence cut used to return only inliers, so the viewer showed 0 outliers."""
     from api.services.registration import MAX_KEYPOINTS_RETURNED, _keypoint_sample
