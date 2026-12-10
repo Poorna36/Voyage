@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from api.services.registration import MATCHER_IDS, RegistrationResult, register
+from api.services.registration import MATCHER_IDS, RegistrationResult, pair_match_kwargs, register
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +112,7 @@ def route_and_register(
         }
         to_run = ["sift"]
 
-    results = [register(src, ref, m, truth=truth) for m in to_run]
+    results = [register(src, ref, m, truth=truth, **pair_match_kwargs(pair, m)) for m in to_run]
     best = min(results, key=_rank_key)
     decision["matchers_run"] = to_run
     decision["chosen_after_measurement"] = best.matcher

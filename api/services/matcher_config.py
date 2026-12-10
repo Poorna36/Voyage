@@ -216,6 +216,8 @@ def matcher_kwargs(matcher_id: str) -> Dict[str, Any]:
     elif matcher_id == "crater":
         if section.get("crater_density_gate") is not None:
             out["tau_c"] = float(section["crater_density_gate"])
+        if section.get("gate_terrain_classes"):
+            out["allowed_terrain"] = [str(t) for t in section["gate_terrain_classes"]]
         if section.get("min_crater_diameter_px"):
             out["hough_min_r"] = max(1, int(section["min_crater_diameter_px"]) // 2)
         weights = section.get("yolo_weights")
