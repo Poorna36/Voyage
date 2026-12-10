@@ -82,10 +82,23 @@ class CraterMatcher(BaseMatcher):
     # ── Gate check (FEATURES.md F13) ─────────────────────────────────────────
 
     @staticmethod
+    def terrain_allowed(terrain: Optional[str], allowed_terrain: set) -> bool:
+        """True when ``terrain`` is an allowed class or a qualified form of one.
+
+        Manifests use qualified classes such as ``equatorial_highland`` or
+        ``midlatitude_highland``; they belong to the ``highland`` family.
+        """
+        if not terrain:
+            return False
+        if terrain in allowed_terrain:
+            return True
+        return terrain.rsplit("_", 1)[-1] in allowed_terrain
+
+    @staticmethod
     def check_gate(
-        density_src: float,
-        density_ref: float,
-        terrain_src: str,
+        density_src: Optional[float],
+        density_ref: Optional[float],
+        terrain_src: Optional[str],
         terrain_ref: Optional[str],
         tau_c: float,
         allowed_terrain: set,
@@ -93,13 +106,15 @@ class CraterMatcher(BaseMatcher):
         """
         Returns (gate_passes: bool, reason: str).
         Gate fails if density < tau_c in either image OR terrain not in allowed set.
+        A density of ``None`` means "not measured": that half of the gate is
+        left to the detector (too few craters then yields too few matches).
         """
-        if density_src < tau_c:
+        if density_src is not None and density_src < tau_c:
             return False, f"src_density={density_src:.2f} < tau_c={tau_c}"
         if density_ref is not None and density_ref < tau_c:
             return False, f"ref_density={density_ref:.2f} < tau_c={tau_c}"
-        if terrain_src not in allowed_terrain:
-            return False, f"terrain_src={terrain_src!r} not in {allowed_terrain}"
+        if not CraterMatcher.terrain_allowed(terrain_src, allowed_terrain):
+            return False, f"terrain_src={terrain_src!r} not in {sorted(allowed_terrain)}"
         return True, "gate_passed"
 
     # ── Crater detection ──────────────────────────────────────────────────────
@@ -403,8 +418,8 @@ class CraterMatcher(BaseMatcher):
         ref: np.ndarray,
         gsd_ratio: float = 1.0,
         # Gate inputs — passed from benchmark.py
-        crater_density_src: float = 0.0,
-        crater_density_ref: float = 0.0,
+        crater_density_src: Optional[float] = 0.0,
+        crater_density_ref: Optional[float] = 0.0,
         terrain_src: str = "unknown",
         terrain_ref: str = "unknown",
         **kwargs: Any,
@@ -427,8 +442,8 @@ class CraterMatcher(BaseMatcher):
         src: np.ndarray,
         ref: np.ndarray,
         gsd_ratio: float,
-        density_src: float,
-        density_ref: float,
+        density_src: Optional[float],
+        density_ref: Optional[float],
         terrain_src: str,
         terrain_ref: str,
     ) -> MatchResult:

@@ -101,6 +101,23 @@ def test_pipeline_run_measures_and_records(isolated_processed):
     assert any(run["run_id"] == body["run_id"] for run in history)
 
 
+def test_pipeline_passes_pair_metadata_to_the_crater_gate(isolated_processed):
+    """Regression: the crater matcher used to see density 0 and skip every pair."""
+    from api.server import app
+
+    client = TestClient(app)
+    # Highland terrain with density above tau_c: the gate must pass.
+    body = client.post("/api/pipeline/run", json={"pair_id": "manzinus", "matcher": "crater"}).json()
+    reason = body["metrics"].get("reason") or ""
+    assert "gate_skip" not in reason, reason
+    # Mare terrain is gated off, and says why.
+    body = client.post(
+        "/api/pipeline/run", json={"pair_id": "synth_001_equatorial_mare_baseline", "matcher": "crater"}
+    ).json()
+    assert body["status"] == "skipped"
+    assert "gate_skip" in body["metrics"]["reason"]
+
+
 def test_crop_reports_measured_local_fit(isolated_processed):
     from api.server import app
 

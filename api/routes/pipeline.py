@@ -196,7 +196,7 @@ def run_pipeline(request: PipelineRunRequest):
         save_pair_record,
     )
     from api.services.msm_routing import route_and_register
-    from api.services.registration import register
+    from api.services.registration import pair_match_kwargs, register
 
     start_time = time.perf_counter()
     resolved = resolve_pair_id(request.pair_id)
@@ -228,7 +228,9 @@ def run_pipeline(request: PipelineRunRequest):
         stages.append("msm_route")
         stage_times["msm_route_and_match"] = round(time.perf_counter() - t, 3)
     else:
-        result = register(src, ref, request.matcher, truth=truth_arr)
+        result = register(
+            src, ref, request.matcher, truth=truth_arr, **pair_match_kwargs(pair, request.matcher)
+        )
         all_results = [result]
         stage_times["match_and_verify"] = result.runtime_s
     stages.extend(["match", "geometric_verify", "evaluate"])

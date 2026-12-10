@@ -85,6 +85,35 @@ def get_matcher(matcher_id: str) -> Any:
         return _instances[key]
 
 
+def pair_match_kwargs(pair: Optional[Dict[str, Any]], matcher_id: str) -> Dict[str, Any]:
+    """Per-pair inputs a matcher needs beyond the two images.
+
+    The crater matcher is gated on crater density and terrain class, which
+    live in the pair's manifest entry. Without them it sees a density of 0
+    and skips every pair.
+    """
+    if matcher_id != "crater" or not pair:
+        return {}
+    density = pair.get("crater_density_per_km2")
+    try:
+        density = float(density) if density is not None else None
+    except (TypeError, ValueError):
+        density = None
+    terrain = pair.get("terrain_class") or "unknown"
+    src_gsd = (pair.get("src") or {}).get("gsd_m")
+    ref_gsd = (pair.get("ref") or {}).get("gsd_m")
+    kwargs: Dict[str, Any] = {
+        # The manifest records one density for the scene; it applies to both images.
+        "crater_density_src": density,
+        "crater_density_ref": density,
+        "terrain_src": terrain,
+        "terrain_ref": terrain,
+    }
+    if src_gsd and ref_gsd:
+        kwargs["gsd_ratio"] = float(src_gsd) / float(ref_gsd)
+    return kwargs
+
+
 @dataclass
 class RegistrationResult:
     matcher: str
@@ -277,8 +306,14 @@ def register(
     if truth is not None:
         out.gt_rmse_px = _round(checkpoint_rmse(H, np.asarray(truth, dtype=np.float64), src.shape))
     if out.inlier_count < MIN_MATCHES_FOR_MODEL:
+        # The model is rejected, so nothing derived from it is a measurement.
         out.status = "insufficient_matches"
-        out.reason = f"only {out.inlier_count} inliers"
+        out.reason = f"only {out.inlier_count} inliers; at least {MIN_MATCHES_FOR_MODEL} are needed"
+        for name in (
+            "residual_rmse_px", "gt_rmse_px", "ncc_after_warp", "ssim_after_warp", "grid_density_std",
+            "homography_matrix", "translation_dx_px", "translation_dy_px", "rotation_deg", "scale_factor",
+        ):
+            setattr(out, name, None)
 
     conf = result.confidence
     order = np.argsort(-conf)[:MAX_KEYPOINTS_RETURNED]
