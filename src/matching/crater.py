@@ -41,6 +41,15 @@ _DEFAULTS: Dict[str, Any] = {
     "hough_max_r": 80,
     "topology_max_craters": 80,
     "match_confidence_thresh": 0.65,   # per CONFIGURATION.md confidence filter
+    # Hypothesis-and-verify matching (see _topology_match)
+    "candidate_k": 5,             # descriptor candidates per source crater
+    "max_hypotheses": 4000,       # similarity hypotheses sampled
+    "center_tol_px": 3.0,         # crater-centre agreement, at least this many px...
+    "center_tol_frac": 0.25,      # ...or this fraction of the reference radius
+    "radius_ratio_tol": 1.4,      # radius ratio may differ from the scale by this factor
+    "min_scale": 0.2,
+    "max_scale": 5.0,
+    "seed": 0,                    # deterministic hypothesis sampling
     "yolo_weights": _DEFAULT_WEIGHTS if Path(_DEFAULT_WEIGHTS).exists() else None,
 }
 
@@ -75,6 +84,14 @@ class CraterMatcher(BaseMatcher):
         self.hough_max_r: int = int(cfg["hough_max_r"])
         self.max_craters: int = int(cfg["topology_max_craters"])
         self.conf_thresh: float = float(cfg["match_confidence_thresh"])
+        self.candidate_k: int = int(cfg["candidate_k"])
+        self.max_hypotheses: int = int(cfg["max_hypotheses"])
+        self.center_tol_px: float = float(cfg["center_tol_px"])
+        self.center_tol_frac: float = float(cfg["center_tol_frac"])
+        self.radius_ratio_tol: float = float(cfg["radius_ratio_tol"])
+        self.min_scale: float = float(cfg["min_scale"])
+        self.max_scale: float = float(cfg["max_scale"])
+        self.seed: int = int(cfg["seed"])
         self.yolo_weights: Optional[str] = cfg.get("yolo_weights")
         self._yolo_model: Any = None
         self._last_used_detector: str = "hough"
@@ -304,77 +321,169 @@ class CraterMatcher(BaseMatcher):
         cnsf_ref: Dict[str, Any],
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        Similarity-invariant topology matching between two CNSFs.
+        Similarity-invariant crater matching between two CNSFs.
         Returns (src_xy, ref_xy, confidence) arrays.
 
-        Strategy: Mutual nearest neighbor matching on local CNSF descriptors
-        with fallback to sorted adjacency matching for tiny sets.
-        Applies MCR structural outlier removal.
-        """
-        c_src = cnsf_src["craters"]   # (Ns, 3)
-        c_ref = cnsf_ref["craters"]   # (Nr, 3)
+        1. Candidates: for each source crater, the ``candidate_k`` reference
+           craters with the closest local CNSF descriptor (rotation- and
+           scale-invariant).
+        2. Hypotheses: two candidate correspondences define a similarity
+           transform (rotation, scale, shift). Hypotheses whose scale
+           disagrees with the craters' radius ratios are dropped.
+        3. Verification: every source crater votes for a hypothesis when its
+           projection lands on a reference crater of consistent radius.
+        4. The best hypothesis is refined by least squares on its supporters
+           and the final correspondences are mutual nearest neighbours under it.
 
+        Earlier versions kept descriptor mutual-nearest-neighbours filtered by
+        a translation-only consensus, which discarded correct matches whenever
+        the images were rotated or scaled.
+        """
+        c_src = np.asarray(cnsf_src["craters"], dtype=np.float64)   # (Ns, 3)
+        c_ref = np.asarray(cnsf_ref["craters"], dtype=np.float64)   # (Nr, 3)
+        empty = (np.empty((0, 2), dtype=np.float32),
+                 np.empty((0, 2), dtype=np.float32),
+                 np.empty(0, dtype=np.float32))
         Ns, Nr = len(c_src), len(c_ref)
-        if Ns == 0 or Nr == 0:
-            return (np.empty((0, 2), dtype=np.float32),
-                    np.empty((0, 2), dtype=np.float32),
-                    np.empty(0, dtype=np.float32))
+        if Ns < 2 or Nr < 2:
+            return empty
 
         desc_src = cnsf_src.get("descriptors")
         desc_ref = cnsf_ref.get("descriptors")
-
-        src_xy_out, ref_xy_out, conf_out = [], [], []
-
-        # If both have local descriptors with matching dimension
-        if desc_src is not None and desc_ref is not None and desc_src.ndim == 2 and desc_ref.ndim == 2 and desc_src.shape[1] == desc_ref.shape[1] and desc_src.shape[1] > 0:
-            # Pairwise L2 distance
+        k = min(self.candidate_k, Nr)
+        if (desc_src is not None and desc_ref is not None and desc_src.ndim == 2
+                and desc_ref.ndim == 2 and desc_src.shape[1] == desc_ref.shape[1] > 0):
             cost = np.linalg.norm(desc_src[:, None, :] - desc_ref[None, :, :], axis=2)
-            best_ref_for_src = np.argmin(cost, axis=1)
-            best_src_for_ref = np.argmin(cost, axis=0)
+            cand_ref = np.argsort(cost, axis=1)[:, :k]
+        else:  # too few craters for descriptors: every pairing is a candidate
+            cand_ref = np.tile(np.arange(Nr), (Ns, 1))
+        cand = np.array([(i, j) for i in range(Ns) for j in cand_ref[i]], dtype=np.int64)
 
-            for i in range(Ns):
-                j = best_ref_for_src[i]
-                if best_src_for_ref[j] == i:
-                    score = float(cost[i, j])
-                    conf = float(1.0 / (1.0 + score))
-                    if conf >= min(self.conf_thresh, 0.50):
-                        src_xy_out.append([c_src[i, 0], c_src[i, 1]])
-                        ref_xy_out.append([c_ref[j, 0], c_ref[j, 1]])
-                        conf_out.append(conf)
+        best = self._best_similarity(c_src, c_ref, cand)
+        if best is None:
+            return empty
+        A = best
+        # Refine twice: fit on supporters, re-associate.
+        for _ in range(2):
+            pairs, _ = self._associate(c_src, c_ref, A)
+            if len(pairs) < 3:
+                break
+            A = self._fit_similarity(c_src[pairs[:, 0], :2], c_ref[pairs[:, 1], :2])
+        pairs, residuals = self._associate(c_src, c_ref, A)
+        if len(pairs) == 0:
+            return empty
+
+        tol = self._tolerance(c_ref[pairs[:, 1], 2])
+        confidence = np.clip(1.0 - residuals / tol, 0.05, 1.0)
+        return (c_src[pairs[:, 0], :2].astype(np.float32),
+                c_ref[pairs[:, 1], :2].astype(np.float32),
+                confidence.astype(np.float32))
+
+    # ── Similarity hypothesis helpers ───────────────────────────────────────
+
+    def _tolerance(self, ref_radius: np.ndarray) -> np.ndarray:
+        """Centre-distance tolerance for a reference crater of the given radius."""
+        return np.maximum(self.center_tol_px, self.center_tol_frac * ref_radius)
+
+    @staticmethod
+    def _fit_similarity(src: np.ndarray, ref: np.ndarray) -> np.ndarray:
+        """Least-squares 2x3 similarity (Umeyama) mapping src -> ref."""
+        mu_s, mu_r = src.mean(0), ref.mean(0)
+        S, R = src - mu_s, ref - mu_r
+        var = (S ** 2).sum() / len(src)
+        if var < 1e-12:
+            return np.hstack([np.eye(2), (mu_r - mu_s)[:, None]])
+        U, D, Vt = np.linalg.svd(R.T @ S / len(src))
+        E = np.eye(2)
+        if np.linalg.det(U) * np.linalg.det(Vt) < 0:
+            E[1, 1] = -1
+        rot = U @ E @ Vt
+        scale = float((D * np.diag(E)).sum() / var)
+        t = mu_r - scale * rot @ mu_s
+        return np.hstack([scale * rot, t[:, None]])
+
+    def _associate(
+        self, c_src: np.ndarray, c_ref: np.ndarray, A: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Mutual nearest neighbours under ``A`` within tolerance and radius ratio."""
+        scale = float(np.sqrt(abs(np.linalg.det(A[:, :2]))))
+        proj = c_src[:, :2] @ A[:, :2].T + A[:, 2]
+        dist = np.linalg.norm(proj[:, None, :] - c_ref[None, :, :2], axis=2)
+        ratio = c_ref[None, :, 2] / (scale * c_src[:, None, 2] + 1e-9)
+        ok = (dist <= self._tolerance(c_ref[:, 2])[None, :]) & \
+             (np.abs(np.log(ratio + 1e-9)) <= np.log(self.radius_ratio_tol))
+        dist = np.where(ok, dist, np.inf)
+        j_for_i = dist.argmin(1)
+        i_for_j = dist.argmin(0)
+        pairs, res = [], []
+        for i, j in enumerate(j_for_i):
+            if np.isfinite(dist[i, j]) and i_for_j[j] == i:
+                pairs.append((i, j))
+                res.append(dist[i, j])
+        return np.array(pairs, dtype=np.int64).reshape(-1, 2), np.array(res, dtype=np.float64)
+
+    def _best_similarity(
+        self, c_src: np.ndarray, c_ref: np.ndarray, cand: np.ndarray
+    ) -> Optional[np.ndarray]:
+        """Sample candidate pairs, score each hypothesis, return the best 2x3 transform."""
+        n = len(cand)
+        if n < 2:
+            return None
+        rng = np.random.default_rng(self.seed)
+        n_iter = min(self.max_hypotheses, n * (n - 1) // 2)
+        if n_iter == n * (n - 1) // 2:
+            a_idx, b_idx = np.triu_indices(n, 1)
         else:
-            # Adjacency vector fallback
-            A_src = cnsf_src["adj_matrix"]
-            A_ref = cnsf_ref["adj_matrix"]
-            for i in range(Ns):
-                desc_i = np.sort(A_src[i])
-                best_j, best_score = -1, float("inf")
-                for j in range(Nr):
-                    desc_j = np.sort(A_ref[j])
-                    L = min(len(desc_i), len(desc_j))
-                    score = float(np.abs(desc_i[:L] - desc_j[:L]).mean())
-                    if score < best_score:
-                        best_score = score
-                        best_j = j
-                if best_j >= 0:
-                    raw_conf = float(1.0 / (1.0 + best_score))
-                    if raw_conf >= min(self.conf_thresh, 0.50):
-                        src_xy_out.append([c_src[i, 0], c_src[i, 1]])
-                        ref_xy_out.append([c_ref[best_j, 0], c_ref[best_j, 1]])
-                        conf_out.append(raw_conf)
+            a_idx = rng.integers(0, n, n_iter)
+            b_idx = rng.integers(0, n, n_iter)
+        keep = a_idx != b_idx
+        a, b = cand[a_idx[keep]], cand[b_idx[keep]]
+        keep = (a[:, 0] != b[:, 0]) & (a[:, 1] != b[:, 1])
+        a, b = a[keep], b[keep]
+        if len(a) == 0:
+            return None
 
-        if not src_xy_out:
-            return (np.empty((0, 2), dtype=np.float32),
-                    np.empty((0, 2), dtype=np.float32),
-                    np.empty(0, dtype=np.float32))
+        # Similarity from two correspondences, as complex numbers: z_ref = m * z_src + t
+        zs1 = c_src[a[:, 0], 0] + 1j * c_src[a[:, 0], 1]
+        zs2 = c_src[b[:, 0], 0] + 1j * c_src[b[:, 0], 1]
+        zr1 = c_ref[a[:, 1], 0] + 1j * c_ref[a[:, 1], 1]
+        zr2 = c_ref[b[:, 1], 0] + 1j * c_ref[b[:, 1], 1]
+        dz = zs2 - zs1
+        valid = np.abs(dz) > 1e-6
+        m = np.where(valid, (zr2 - zr1) / np.where(valid, dz, 1), 0)
+        t = zr1 - m * zs1
+        scale = np.abs(m)
 
-        src_xy = np.array(src_xy_out, dtype=np.float32)
-        ref_xy = np.array(ref_xy_out, dtype=np.float32)
-        confidence = np.array(conf_out, dtype=np.float32)
+        # Scale must agree with both craters' radius ratios.
+        r_a = c_ref[a[:, 1], 2] / c_src[a[:, 0], 2]
+        r_b = c_ref[b[:, 1], 2] / c_src[b[:, 0], 2]
+        lt = np.log(self.radius_ratio_tol)
+        valid &= (scale > 1e-3) & (np.abs(np.log(r_a / np.maximum(scale, 1e-9))) <= lt) \
+            & (np.abs(np.log(r_b / np.maximum(scale, 1e-9))) <= lt)
+        valid &= (scale >= self.min_scale) & (scale <= self.max_scale)
+        if not valid.any():
+            return None
+        m, t = m[valid], t[valid]
 
-        # ── MCR structural outlier removal ────────────────────────────────────
-        src_xy, ref_xy, confidence = self._mcr_filter(src_xy, ref_xy, confidence)
-
-        return src_xy, ref_xy, confidence
+        zs = c_src[:, 0] + 1j * c_src[:, 1]
+        zr = c_ref[:, 0] + 1j * c_ref[:, 1]
+        tol = self._tolerance(c_ref[:, 2])
+        best_score, best_h = -1, None
+        chunk = 256
+        for start in range(0, len(m), chunk):
+            mm, tt = m[start:start + chunk], t[start:start + chunk]
+            proj = mm[:, None] * zs[None, :] + tt[:, None]                       # (H, Ns)
+            d = np.abs(proj[:, :, None] - zr[None, None, :])                     # (H, Ns, Nr)
+            ratio = c_ref[None, None, :, 2] / (np.abs(mm)[:, None, None] * c_src[None, :, None, 2])
+            hit = (d <= tol[None, None, :]) & (np.abs(np.log(ratio)) <= np.log(self.radius_ratio_tol))
+            score = hit.any(axis=2).sum(axis=1)
+            k = int(score.argmax())
+            if score[k] > best_score:
+                best_score, best_h = int(score[k]), (mm[k], tt[k])
+        if best_h is None or best_score < 3:
+            return None
+        mm, tt = best_h
+        return np.array([[mm.real, -mm.imag, tt.real], [mm.imag, mm.real, tt.imag]])
 
     @staticmethod
     def _mcr_filter(
